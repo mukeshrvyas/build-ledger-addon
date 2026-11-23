@@ -1,0 +1,295 @@
+# Build Ledger — User Guide
+
+Build Ledger tracks what your art and woodwork builds really cost: materials from your stock, wear on your tools, your time and other expenses. It also keeps your purchases, invoices and GST in one place.
+
+Your data is encrypted on your device with your password before it is saved or sent anywhere. Nobody can read it without your password, not even the server.
+
+---
+
+## Contents
+
+1. Getting started
+2. Signing in
+3. Projects
+4. Stock
+5. Scanning a receipt into stock
+6. Tools
+7. Books: vendors, purchases, customers, invoices
+8. Photos and documents
+9. Reports
+10. More: settings, sync, security and backups
+11. Using more than one device
+12. If something goes wrong
+13. Quick answers
+
+---
+
+## 1. Getting started
+
+Open the address your administrator gave you, for example `https://build-ledger.yourdomain.com`. On a phone, add it to your home screen: in the browser menu choose **Add to Home screen**.
+
+### Create your account
+
+1. Enter a **Username** (letters and numbers; dots, dashes, underscores and @ are allowed).
+2. Enter a **Password** of at least 10 characters, and type it again to confirm.
+3. To use the app on more than one device, leave **Sync my data between devices through a server** ticked and check the **Server URL**. It is normally filled in for you. *This is the only time you enter it.*
+4. Tap **Create account**.
+
+### Save your recovery key
+
+Next, the app shows a **recovery key**. It is the only way to reset a forgotten password.
+
+- Tap **Copy**, **Download** or **Email it to me**, and keep it somewhere safe, such as a password manager.
+- Type the **last 4 characters** to confirm you have it, then tap **Continue**.
+
+> If you lose both your password and your recovery key, your data cannot be recovered by anyone. Keep sync on, or export a backup regularly.
+
+---
+
+## 2. Signing in
+
+You only need your **username** and **password**.
+
+Under the password box, a note tells you whether **server sync is on** and which server it uses. You don't need to enter the server again. To change it, go to **More → Server sync** after signing in.
+
+- After 5 wrong passwords the app makes you wait before trying again, and the wait gets longer each time.
+- The app locks itself when you haven't used it for a while (5 minutes by default; change it in **More → Security**).
+- If you turned on two-factor authentication, enter the 6-digit code from your authenticator app, or one of your recovery codes.
+
+---
+
+## 3. Projects
+
+The **Projects** tab lists your builds with their status, tags and total cost.
+
+### Create a project
+
+Tap **New project** and enter:
+
+| Field | What it is for |
+|---|---|
+| Name | For example "Walnut coffee table" |
+| Tags | Words separated by commas, e.g. `walnut, table` |
+| Reference | Client, link or sketch number |
+| Description | Notes |
+| Profit margin on cost (%) | Used to suggest a selling price |
+| Status | Building, Finished or Sold |
+
+### Add costs to a project
+
+Open the project. The buttons under the total do the following:
+
+- **Use stock**: takes material from your stock. By default the oldest stock is used first, at the price you paid for it (FIFO). You can also pick a specific batch (lot).
+- **Use tool**: charges wear on a tool, e.g. 2 hours of router use. Accessories linked to the tool, such as router bits, are charged automatically.
+- **Add cost**: labour, travel, vehicle, materials not kept in stock, or anything else (quantity × rate).
+- **Invoice**: creates a customer invoice for the project (see section 7).
+
+The project page shows the **total build cost**, the **suggested price** at your margin, the **profit**, and a breakdown by type of cost.
+
+To remove a cost, tap **Delete** next to it. Stock used by that line goes back into stock, and tool hours are given back.
+
+**Delete project** removes the project and its costs, and returns any stock it used.
+
+---
+
+## 4. Stock
+
+The **Stock** tab lists every material with the quantity on hand. Items below their low-stock level are highlighted.
+
+### Add stock by hand
+
+Tap **New item** and enter the name, unit (pcs, m, L, ml, kg…), an optional low-stock alert level, the quantity and the **total price paid**. The app works out the unit cost.
+
+If an item with the same name and unit already exists, you can **add it as a new batch** of that item or keep it separate.
+
+### Batches (lots)
+
+Each purchase of an item is kept as its own batch, with its own date and price. When you use stock on a project, the oldest batch is used first, so project costs match what you really paid.
+
+Tap an item to see what is on hand and its batches, add a new batch (**Add as new lot**), or change the **low stock** alert level.
+
+### Merge two items
+
+If the same material was entered twice under different names, tap **Merge**. Choose the item to keep and the one to merge into it. All batches, project uses and purchase lines move to the kept item.
+
+> The best way to add stock is through a **purchase** (section 7) or a **scanned receipt** (section 5). That way the vendor, invoice number and GST are recorded as well.
+
+---
+
+## 5. Scanning a receipt into stock
+
+Save typing: let the app read your receipt.
+
+1. Go to **Stock → Scan receipt**. You can also start from **Books → Purchases → Scan receipt**, or from **New purchase → Scan a receipt instead**.
+2. Tap **Take photo** (or **Choose image** for a photo you already have).
+   - Lay the receipt flat in good light and fit the whole receipt in the frame.
+   - The first scan takes a little longer while the text reader loads.
+3. **Check the scanned receipt.** The app shows:
+   - **Vendor**: matched to an existing vendor if it can, otherwise a new vendor with the name from the receipt. The ABN, phone and address are taken from the receipt too.
+   - **Receipt / invoice no.** and **Date**.
+   - **GST**: prices include GST (usual for Australian receipts), GST added on top, or no GST.
+   - **Items**: one card per line, with description, quantity, unit and line total. Each line is matched to an existing stock item where possible, or set to **+ New stock item**.
+4. Fix anything that was misread. Untick lines you don't want in stock, such as delivery or bags. Use **Add a line** for anything that was missed.
+5. Check the summary: **Lines ticked** should equal the **Receipt total**. A warning appears if they don't match.
+6. Choose one of:
+   - **Add to inventory**: creates the purchase and adds every ticked line to stock at its price without GST. Keep **Keep the receipt photo with the purchase** ticked to store the photo with it.
+   - **Enter manually**: opens the normal purchase form instead.
+   - **Cancel**: nothing is saved.
+
+Tap **Show the scanned text** to see exactly what was read.
+
+> Scanning happens on your device. The photo is not sent to any online service.
+
+---
+
+## 6. Tools
+
+The **Tools** tab charges a fair share of each tool's price to the projects that use it.
+
+1. Tap **New tool**. Enter the name and **purchase price**.
+2. Enter the **expected lifetime** and its **unit** (hours, uses, metres…). Common tools suggest a lifetime; tap **Use estimate** to accept it.
+3. For an accessory (e.g. a router bit), choose its **parent tool** and how much is used per unit of the parent. It is then charged automatically whenever the parent tool is used.
+
+The cost per unit is price ÷ lifetime. The bar shows how much of the lifetime is used up, and turns orange once you pass it (time to budget for a replacement).
+
+---
+
+## 7. Books: vendors, purchases, customers, invoices
+
+The **Books** tab has four sections: **Vendors**, **Purchases**, **Customers** and **Invoices**.
+
+### Vendors and customers
+
+Tap **New vendor** or **New customer**. Only the name is required. You can also add phone, email, website, address, ABN, payment terms, an alternate contact and notes.
+
+**Scan details from a photo** fills these in from a business card, letterhead or invoice.
+
+### Purchases (bills from suppliers)
+
+1. **New purchase**: choose the vendor, enter their invoice number and date, and choose how GST is shown (included, added on top, or none).
+2. **Add material**: each material line creates a stock batch at the cost **without GST**.
+3. **Add charge**: freight, delivery and similar. These count toward the bill total and GST but not toward stock cost.
+
+Deleting a purchase removes the stock batches it created.
+
+### Invoices (bills to customers)
+
+From a project, tap **Invoice**:
+
+1. Choose the customer, or **+ New customer** and enter their details right there.
+2. Enter the price (the suggested price is filled in), and choose how GST is shown and the rate.
+3. Add a note if you like and save. The project is marked **Sold**.
+
+Invoices are numbered automatically, e.g. `ART-20261124-001`. Change the prefix in **More**.
+
+Open an invoice to **Print or save as PDF**, or **Mark as paid** / unpaid. Your business name and details from **More** appear on the invoice.
+
+---
+
+## 8. Photos and documents
+
+Projects, purchases, invoices, vendors and customers have an **Attach file** button for photos and PDFs, such as progress photos, receipts and quotes.
+
+- Large photos are made smaller automatically to save space.
+- Files are encrypted and stored **on the device where you added them**. They are **not synced** to your other devices, so open them on the device you added them from.
+- Tap a file to view or download it.
+
+---
+
+## 9. Reports
+
+The **Reports** tab offers:
+
+| Report | Shows |
+|---|---|
+| Sales and invoices | Every invoice with GST, cost and profit |
+| GST summary | GST collected on sales vs GST paid on purchases, and the net amount payable or refundable |
+| Customer summary / Customer details | Sales per customer; contact list |
+| Purchases from vendors / Vendor details | Spending per vendor; contact list |
+| Project profit | Cost, price and profit per project |
+| Balance stock by lot / by item | What is in stock and what it is worth |
+
+Use the **From** and **To** dates and the customer, vendor or status filters. **Export CSV** opens in Excel or Google Sheets. **Print** prints the report or saves it as a PDF.
+
+---
+
+## 10. More: settings, sync, security and backups
+
+### Settings
+
+Business name, business details for invoices (address, ABN, phone), invoice number prefix, default GST rate and currency symbol. Tap **Save settings**.
+
+### Server sync
+
+Shows the status, username, last sync time and server address.
+
+- **Sync now**: syncs immediately. You normally don't need this, because sync runs on its own after changes, every 30 seconds while the app is open, and when you come back to the app.
+- **Change server**: when your administrator gives you a new server address. Choose what happens to your data:
+  - **Move my data to the new server (recommended)**: the latest data is moved, and your other devices switch to the new server by themselves.
+  - **Use this device's data on the new server, delete the old server copy**: your other devices stop syncing but keep their own data.
+  - **Use this device's data on the new server, keep the old server copy**: your other devices carry on with the old server.
+- **Turn off sync**: choose to **keep** the copy on the server (your other devices can carry on) or **delete** it (your other devices stop syncing and keep their own data). The data on this device is always kept.
+- **Turn on sync**: enter your username, the server address and your password.
+
+### Security
+
+- **Turn on two-factor**: scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password…) and enter the 6-digit code. Save the 8 recovery codes it shows you.
+- **Change password**: with sync on, your other devices will ask for the new password once.
+- **New recovery key**: makes a new key; the old one stops working.
+- **Lock now** and **Lock automatically after** 1, 5, 15 or 30 minutes.
+
+### Backups
+
+- **Export everything (encrypted)**: one password-protected file (`.blx`) with all data, documents, reports and spreadsheets. This is the backup to keep.
+- **Plain zip (not encrypted)**: the same content anyone can open. Store it carefully.
+- **Import backup**: restores a `.blx`, `.zip` or `.json` backup. It **replaces** the data currently on this device (you are asked to confirm). With sync on, the restored data is then synced to your other devices.
+
+### Erase this device
+
+Removes all data from this browser only. Export a backup first. Your server copy is not touched.
+
+### Help
+
+**User guide** (this guide) and **Administrator guide**.
+
+---
+
+## 11. Using more than one device
+
+1. On the new phone, tablet or computer, open the app address.
+2. Choose **Create account** and enter the **same username, password and server URL** as on your first device.
+3. Your data is restored from the server. You don't get a new recovery key: keep using the one from your first device.
+
+From then on, changes on any device appear on the others within about 30 seconds while the app is open. If two devices change different things, both changes are kept. If they change the same thing, the most recent change wins.
+
+**Already have data on a second device that was used without sync?** Go to **More → Turn on sync** on that device. If its password is different from your account password, the app asks for the account password and merges the data. After that, the device uses the account password.
+
+---
+
+## 12. If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| Forgot your password | On the sign-in screen tap **Forgot password?**, enter your recovery key and choose a new password. Two-factor is turned off; turn it on again in More. |
+| Lost your password **and** recovery key | Tap **Forgot password? → Erase this device**, then **Create account** with your sync username and the password from another device. Your data comes back from the server. Without sync, import your latest backup. |
+| "Wrong username or password" | Check the username in the box, and Caps Lock. After a password change on another device, use the new password. |
+| Status says **Offline** | Your changes are kept and sent automatically when the connection is back. |
+| "The server did not accept your sign-in" | The password was changed on another device. Enter the current password when asked. |
+| A notice says sync was moved or turned off | Another of your devices moved or deleted the server copy. Your data on this device is safe. Read the notice in **More → Server sync**. |
+| Scanning reads lines wrongly | Retake the photo flat, in good light, with the whole receipt in view. Correct the lines on the review screen, or tap **Enter manually**. |
+| "Encryption needs a secure connection" | Open the app through its https address, not plain http. |
+| A photo says "not on this device" | It was added on another device. Open it there. |
+
+---
+
+## 13. Quick answers
+
+**Is my data private?** Yes. It is encrypted on your device before it is stored or synced. The server only stores scrambled data and cannot read it.
+
+**Does sign-in need the server address?** No. You enter it once when you create your account (or turn sync on). After that, just your username and password.
+
+**Can I use the app offline?** Yes, once it is open. Changes sync when you are back online.
+
+**Why is the GST on a purchase not in my stock cost?** You claim GST back, so stock and project costs use prices without GST. The GST is shown in the GST summary report.
+
+**How do I move everything to a new phone?** Sign up on the new phone with the same username, password and server URL. Without sync: export an encrypted backup on the old phone and import it on the new one.

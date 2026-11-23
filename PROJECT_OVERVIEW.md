@@ -1,6 +1,6 @@
 # Build Ledger — Project Overview
 
-> Current add-on version: **1.0.4** (23 Nov 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
+> Current add-on version: **1.0.5** (24 Nov 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
 
 Build Ledger is an end-to-end encrypted cost tracker for art and woodwork builds, packaged as a **Home Assistant OS add-on**. A small Python server serves a single-page web app and stores one encrypted vault per sync user, so data can sync between devices. All business data is encrypted **in the browser**: the server only ever sees ciphertext.
 
@@ -22,7 +22,10 @@ build-ledger-addon/
     ├── run.sh                Entry point (timestamped logs)
     └── www/
         ├── server.py         Static files + vault API (stdlib only)
-        └── index.html        The entire app (HTML + CSS + JS, no build step)
+        ├── index.html        The entire app (HTML + CSS + JS, no build step)
+        └── docs/
+            ├── USER_GUIDE.md   End-user guide (shown in the app: More → Help → User guide)
+            └── ADMIN_GUIDE.md  Install / configure / operate guide (More → Help → Administrator guide)
 ```
 
 ---
@@ -38,7 +41,8 @@ Bottom navigation: **Projects · Stock · Tools · Books · Reports · More**
 - **Scan receipt → stock** (new in 1.0.4): photo → on-device OCR → review screen (edit, untick, match existing items, vendor / receipt no. / date / GST pre-filled) → **Add to inventory**, **Enter manually** or **Cancel**. The receipt photo can be kept with the purchase.
 - **Documents and photos** on any record (encrypted, stored on the device only).
 - **Reports**: sales, GST summary, customer summary/details, purchases, vendor details, project profit, stock by lot/item; CSV export and print.
-- **More**: business settings, **server sync management**, 2FA, recovery key, password change, auto-lock, encrypted/plain export, import, erase this device.
+- **More**: business settings, **server sync management**, 2FA, recovery key, password change, auto-lock, encrypted/plain export, import, **Help (User guide, Administrator guide)**, erase this device.
+- **Guides** (new in 1.0.5): the Markdown files in `build_ledger/www/docs/` are the single source. GitHub renders them, and the app fetches and renders them in More → Help and on the sign-in Help screen, so one edit updates both.
 
 ---
 
@@ -132,6 +136,7 @@ Missing or malformed token → 401, wrong token → 403. Bodies are limited to 2
 
 Run from a checkout with Python 3, Playwright and Chrome:
 - `test_server.py`: 12 API tests (auth, legacy upgrade, conflicts, tombstones, moves, rotation, limits, concurrency, static files, options).
+- Guides in the app (21 checks): open from More and the sign-in Help screen, all sections and tables render, Contents links work, phone width, offline fallback link.
 - Browser end-to-end: upgrade of a real v1.0.3 profile with no data loss (15 checks), receipt OCR on a clean scan and a phone-style photo (23), regression of all existing features (31), three devices and two servers covering join, merge, password change, move, delete, keep, turn off and offline (42).
 
 ---

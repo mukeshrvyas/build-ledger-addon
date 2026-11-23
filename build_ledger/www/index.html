@@ -34,6 +34,11 @@ input,select,textarea{width:100%;font:inherit;padding:10px;border:1px solid var(
 #sheet.open{display:flex}
 #sheet>div{background:var(--sf);width:100%;max-width:640px;max-height:92%;overflow:auto;border-radius:16px 16px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom,0))}
 #toast{position:fixed;left:50%;bottom:80px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;display:none;z-index:40}
+.guide h2{font-size:24px;margin:16px 0 8px}.guide h3{font-size:19px;margin:26px 0 8px;font-family:Georgia,serif}.guide h4,.guide h5{font-size:16px;margin:18px 0 6px}
+.guide p,.guide li{line-height:1.55}.guide ul,.guide ol{padding-left:22px}.guide hr{border:0;border-top:1px solid var(--ln);margin:20px 0}
+.guide code{background:var(--sf);border:1px solid var(--ln);border-radius:4px;padding:0 4px;font-size:14px;overflow-wrap:anywhere}.guide pre{background:var(--sf);border:1px solid var(--ln);border-radius:8px;padding:10px;overflow-x:auto;font-size:12px;line-height:1.3}
+.guide blockquote{margin:12px 0;padding:8px 12px;border-left:4px solid var(--ac);background:var(--sf);border-radius:0 8px 8px 0}.guide a{color:var(--ac)}
+.gt{overflow-x:auto;margin:10px 0}.gt table{border-collapse:collapse;width:100%;font-size:14px}.gt th,.gt td{border:1px solid var(--ln);padding:6px 8px;text-align:left;vertical-align:top}.gt th{background:var(--sf)}
 .rc{border:1px solid var(--ln);padding:16px;border-radius:8px}.rc table{width:100%;border-collapse:collapse}.rc td{padding:6px 0;border-bottom:1px solid var(--ln)}
 #lock{position:fixed;inset:0;background:var(--bg);z-index:30;overflow:auto;padding-top:env(safe-area-inset-top,0)}nav button{font-size:13px;padding:0}.rc th{text-align:left;font-size:13px;color:var(--mu);padding:6px 8px 6px 0;white-space:nowrap}.rc td{padding:6px 8px 6px 0;white-space:nowrap}
 @media print{body.rp>#sheet,body.rp>#nav{display:none!important}body.rp>main#app{display:block!important}body.rp #app>*:not(#rep){display:none!important}body>*:not(#sheet){display:none!important}#sheet{position:static;background:none;display:block}#sheet>div{max-width:none;border-radius:0}.noprint{display:none!important}}
@@ -463,7 +468,7 @@ function prRep(){document.body.classList.add('rp');addEventListener('afterprint'
 function render(){
   if(!KEY)return;
   const a=$('#app');
-  $('#nav').innerHTML=[['list','Projects'],['stock','Stock'],['tools','Tools'],['books','Books'],['rep','Reports'],['more','More']].map(([k,l])=>'<button class="'+((({proj:'list',vend:'books',cust:'books',purch:'books'})[S.v]||S.v)==k?'on':'')+'" onclick="go(\''+k+'\')">'+l+'</button>').join('');
+  $('#nav').innerHTML=[['list','Projects'],['stock','Stock'],['tools','Tools'],['books','Books'],['rep','Reports'],['more','More']].map(([k,l])=>'<button class="'+((({proj:'list',vend:'books',cust:'books',purch:'books',guide:'more'})[S.v]||S.v)==k?'on':'')+'" onclick="go(\''+k+'\')">'+l+'</button>').join('');
   if(S.v=='list')a.innerHTML='<div class="row"><h1>Projects</h1><button onclick="projForm()">New project</button></div>'+
     (db.projects.map(p=>'<div class="card tap" onclick="go(\'proj\',\''+p.id+'\')"><div class="row"><b>'+esc(p.name)+'</b><b>'+m(pCost(p.id))+'</b></div>'+
       '<div class="mu">'+esc(p.status)+(p.ref?' · '+esc(p.ref):'')+'</div>'+(p.tags||'').split(',').filter(t=>t.trim()).map(t=>'<span class="chip">'+esc(t.trim())+'</span>').join('')+'</div>').join('')
@@ -480,7 +485,7 @@ function render(){
       return '<div class="card tap" onclick="toolForm(db.tools.find(x=>x.id==\''+t.id+'\'))"><div class="row"><b>'+esc(t.name)+'</b><span>'+m(t.rate)+' / '+esc(t.unit)+'</span></div>'+
       '<div class="mu">'+(par?'Accessory of '+esc(par.name)+(t.auto>0?' (auto '+r4(t.auto)+' per unit)':''):'')+(par?' · ':'')+m(t.price)+' bought · '+r4(t.used)+' of '+r4(t.life)+' '+esc(t.unit)+' used</div><div class="bar"><i style="width:'+pc+'%'+(t.used>t.life?';background:var(--wn)':'')+'"></i></div></div>'}).join('')
       ||'<p class="mu">Add tools and accessories you reuse across builds. Each use charges a share of the purchase price to the project.</p>');
-  else if(S.v=='books')booksView(a);else if(S.v=='vend')vendView(a);else if(S.v=='cust')custView(a);else if(S.v=='purch')purchView(a);else if(S.v=='rep')repView(a);
+  else if(S.v=='books')booksView(a);else if(S.v=='vend')vendView(a);else if(S.v=='cust')custView(a);else if(S.v=='purch')purchView(a);else if(S.v=='rep')repView(a);else if(S.v=='guide')guideView(a);
   else a.innerHTML='<h1>More</h1>'+
     '<div class="card"><label for="s1">Business name on receipts</label><input id="s1" value="'+esc(db.set.biz)+'">'+
     '<label for="s4">Business details on invoices (address, ABN, phone)</label><textarea id="s4" rows="3">'+esc(db.set.info)+'</textarea>'+
@@ -497,6 +502,7 @@ function render(){
     '<div class="card"><p class="mu">Data, documents and photos are stored encrypted on this device. The encrypted export includes everything plus the app code, so you can import it on another server or device.</p>'+
     '<div class="btns"><button onclick="exportEnc()">Export everything (encrypted)</button><button class="g" onclick="exportPlain()">Plain zip (not encrypted)</button><button class="g" onclick="$(\'#imp\').click()">Import backup</button></div>'+
     '<input id="imp" type="file" accept=".zip,.json,.blx,application/zip,application/json" hidden onchange="imp(this.files[0])"></div>'+
+    '<div class="card"><b>Help</b><div class="mu">How to use the app, and how to install and run it on Home Assistant.</div><div class="btns"><button class="g" onclick="go(\'guide\',null,\'user\')">User guide</button><button class="g" onclick="go(\'guide\',null,\'admin\')">Administrator guide</button></div></div>'+
     '<div class="card"><b>Erase this device</b><div class="mu">Removes all data, documents and the password from this browser only. Export a backup first. The copy on your sync server is not touched.</div><div class="btns"><button class="d" onclick="eraseAll()">Erase this device</button></div></div>';
 }
 function projView(a){
@@ -686,6 +692,48 @@ async function probe(url,user,tok,legacy,follow=true){url=cleanUrl(url);
   return{err:'offline',url}}
 const probeMsg=r=>r.err=='auth'?'This username already exists on that server with a different password.':'Could not reach the server at '+r.url+'. Check the address and that the add-on is running.';
 function setSync(user,url,tok,rev,reset){AUTH.user=user;AUTH.tok=tok;AUTH.sync={on:true,url:cleanUrl(url),user,rev:rev||0,dirty:1,...(reset?{reset:true}:{})};SY.status='';SY.asked=false}
+/* ---------- built-in guides (More > Help): the same Markdown files that are published on GitHub ---------- */
+const GUIDES={user:['User guide','docs/USER_GUIDE.md'],admin:['Administrator guide','docs/ADMIN_GUIDE.md']};
+const GUIDE_WEB='https://github.com/mukeshrvyas/build-ledger-addon/blob/main/build_ledger/www/docs/';
+function mdInline(t){return esc(t).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[\s(])\*([^*\s][^*]*)\*/g,'$1<i>$2</i>')
+  .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')}
+function mdHtml(md){const L=md.replace(/\r/g,'').split('\n'),out=[],ids={};let i=0;
+  const slug=t=>{let s=t.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'s';while(ids[s])s+='-';ids[s]=1;return s};
+  const isBlock=l=>/^(#{1,4}\s|```|>|\||---\s*$|\s*([-*]|\d+\.)\s)/.test(l);
+  while(i<L.length){const l=L[i];
+    if(!l.trim()){i++;continue}
+    let m=l.match(/^(#{1,4})\s+(.*)$/);if(m){const n=Math.min(4,m[1].length+1),t=m[2].trim();out.push(`<h${n} id="g-${slug(t)}">${mdInline(t)}</h${n}>`);i++;continue}
+    if(/^---\s*$/.test(l)){out.push('<hr>');i++;continue}
+    if(l.startsWith('```')){const b=[];i++;while(i<L.length&&!L[i].startsWith('```'))b.push(L[i++]);i++;out.push('<pre>'+esc(b.join('\n'))+'</pre>');continue}
+    if(l.startsWith('>')){const b=[];while(i<L.length&&L[i].startsWith('>'))b.push(L[i++].replace(/^>\s?/,''));out.push('<blockquote>'+mdInline(b.join(' '))+'</blockquote>');continue}
+    if(l.startsWith('|')){const rows=[];while(i<L.length&&L[i].startsWith('|'))rows.push(L[i++]);
+      const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim()),body=rows.filter(r=>!/^\|[\s|:-]+\|?\s*$/.test(r));
+      out.push('<div class="gt"><table><thead><tr>'+cells(body[0]).map(c=>'<th>'+mdInline(c)+'</th>').join('')+'</tr></thead><tbody>'+
+        body.slice(1).map(r=>'<tr>'+cells(r).map(c=>'<td>'+mdInline(c)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>');continue}
+    if(/^\s*([-*]|\d+\.)\s/.test(l)){ /* lists, nested by indentation */
+      const stack=[];let html='';
+      while(i<L.length&&(/^\s*([-*]|\d+\.)\s/.test(L[i])||(/^\s{2,}\S/.test(L[i])&&stack.length))){const x=L[i];
+        const mm=x.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+        if(!mm){html+=' '+mdInline(x.trim());i++;continue}
+        const ind=mm[1].length,tag=/\d/.test(mm[2])?'ol':'ul';
+        while(stack.length&&ind<stack[stack.length-1].ind){html+='</li></'+stack.pop().tag+'>'}
+        if(!stack.length||ind>stack[stack.length-1].ind){stack.push({ind,tag});html+='<'+tag+'><li>'}else html+='</li><li>';
+        html+=mdInline(mm[3]);i++}
+      while(stack.length)html+='</li></'+stack.pop().tag+'>';out.push(html);continue}
+    const b=[];while(i<L.length&&L[i].trim()&&!isBlock(L[i]))b.push(L[i++].trim());out.push('<p>'+mdInline(b.join(' '))+'</p>')}
+  return out.join('\n')}
+async function guideHtml(k){const[t,f]=GUIDES[k];
+  try{const r=await fetch(f,{cache:'no-store'});if(!r.ok)throw 0;return mdHtml(await r.text())}
+  catch(e){return`<h1>${esc(t)}</h1><p class="mu">The guide could not be loaded. Check your connection to the server, or read it online at <a href="${GUIDE_WEB+f.split('/').pop()}" target="_blank" rel="noopener">GitHub</a>.</p>`}}
+/* make the "Contents" list clickable */
+function guideLinks(root){const hs=[...root.querySelectorAll('h3')],c=hs.find(h=>/contents/i.test(h.textContent));if(!c)return;const list=c.nextElementSibling;if(!list||!/^(OL|UL)$/.test(list.tagName))return;
+  [...list.children].forEach(li=>{const t=li.textContent.trim().toLowerCase(),h=hs.find(h=>h!==c&&h.textContent.trim().toLowerCase().replace(/^\d+\.\s*/,'')===t.replace(/^\d+\.\s*/,''));
+    if(h){li.innerHTML=`<a href="#${h.id}">${esc(li.textContent)}</a>`;li.firstChild.onclick=e=>{e.preventDefault();h.scrollIntoView({behavior:'smooth'})}}})}
+async function guideView(a){const k=GUIDES[S.sub]?S.sub:'user';
+  a.innerHTML=`<button class="g" onclick="go('more')">Back</button><div class="guide" id="gd"><p class="mu">Loading…</p></div><div class="btns"><button class="g" onclick="go('more')">Back to More</button></div>`;
+  const h=await guideHtml(k);if(S.v!=='guide')return;$('#gd').innerHTML=h;guideLinks($('#gd'));scrollTo(0,0)}
+async function guideLock(k,back){lockUI(`<div class="btns"><button class="g" id="gb">Back</button></div><div class="guide" id="gd"><p class="mu">Loading…</p></div>`);$('#gb').onclick=back;
+  $('#gd').innerHTML=await guideHtml(k);guideLinks($('#gd'));$('#lock').scrollTop=0}
 /* ---------- sync settings (More page) ---------- */
 const httpOk=u=>/^https?:\/\/[^\s/]+/i.test(cleanUrl(u));
 const defUrl=()=>AUTH?.sync?.url||CFG.serverUrl||(CFG.local?location.origin:'');
@@ -1028,8 +1076,9 @@ function showLoginHelp(){const back=localStorage.getItem(VK)?showLogin:()=>showS
   <li>Clearing this site's data in the browser removes it, so keep sync on or export a backup from More.</li>
   <li>Needs a secure address (https, or localhost) because the browser only allows encryption there.</li></ul></div>
   ${apk?`<div class="card"><b>Android app</b><div class="mu">Download the Android app from your server.</div><div class="btns"><a href="${esc(apk)}" download style="flex:1"><button type="button" class="g" style="width:100%">Download the Android app</button></a></div></div>`:''}
+  <div class="btns"><button class="g" id="lh-ug">User guide</button><button class="g" id="lh-ag">Administrator guide</button></div>
   <div class="btns"><button class="g" id="lh-back">Back</button></div>`);
-  $('#lh-back').onclick=back}
+  $('#lh-back').onclick=back;$('#lh-ug').onclick=()=>guideLock('user',showLoginHelp);$('#lh-ag').onclick=()=>guideLock('admin',showLoginHelp)}
 function showForgot(){
   lockUI(`<p class="mu">Enter your recovery key and choose a new password. Two-factor authentication is turned off so you can set it up again afterwards.</p>
   <div id="lf"><label for="rk1">Recovery key</label><input id="rk1" autocomplete="off" autocapitalize="characters" required>

@@ -1,5 +1,7 @@
 # Build Ledger Add-on for Home Assistant
 
+**Guides:** [User guide](build_ledger/www/docs/USER_GUIDE.md) · [Administrator guide](build_ledger/www/docs/ADMIN_GUIDE.md) (both are also in the app under **More → Help**)
+
 End-to-end encrypted cost tracker for art and woodwork builds: projects, stock (with FIFO lots), tools, vendors, purchases, customer invoices, GST and reports. Data is encrypted in the browser before it is stored or synced. The server only ever holds ciphertext.
 
 ## Installation
