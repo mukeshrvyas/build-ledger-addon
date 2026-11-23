@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Add-on options from /data/options.json are read by server.py itself.
 cd /app/www || exit 1
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Starting Build Ledger server..."

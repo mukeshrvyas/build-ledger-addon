@@ -1,10 +1,10 @@
 name: Build Ledger
-version: "1.0.3"
+version: "1.0.4"
 slug: build_ledger
 description: "End-to-end encrypted cost tracker for art/woodwork builds"
+url: "https://github.com/mukeshrvyas/build-ledger-addon"
 arch:
   - amd64
-  - armhf
   - armv7
   - aarch64
 map:
@@ -21,7 +21,7 @@ options:
   apk_enabled: true
   apk_path: "/app/www/apk/build-ledger.apk"
 schema:
-  server_url: str
+  server_url: str?
   app_name: str
   apk_enabled: bool
   apk_path: str

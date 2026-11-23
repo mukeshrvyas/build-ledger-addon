@@ -44,17 +44,21 @@ input,select,textarea{width:100%;font:inherit;padding:10px;border:1px solid var(
 <div id="toast" role="status"></div>
 <script>
 const K='buildledger.v1';
-const fresh=()=>({projects:[],items:[],uses:[],costs:[],bills:[],set:{prefix:'ART',cur:'$',biz:'',logo:'',syncLocal:true}});
+const fresh=()=>({projects:[],items:[],uses:[],costs:[],bills:[],set:{prefix:'ART',cur:'$',biz:'',logo:''},_del:{}});
 let db=fresh();
-function norm(){for(const k of['tools','vendors','customers','purchases','docs'])db[k]=db[k]||[];db.set=db.set||{};db.set.syncLocal=db.set.syncLocal!==false;
+const COLS=['projects','items','uses','costs','bills','tools','vendors','customers','purchases','docs'];
+function fillU(d){const t=d._syncTs||0;for(const c of COLS)(d[c]||[]).forEach(r=>{if(r._u==null)r._u=t});if(d.set&&d.set._u==null)d.set._u=t}
+function norm(){for(const k of['projects','items','uses','costs','bills','tools','vendors','customers','purchases','docs'])db[k]=db[k]||[];db.set=db.set||{};delete db.set.syncLocal;db._del=db._del||{};
   db.items.forEach(i=>i.min=i.min??0);
-  db._syncTs=db._syncTs||Date.now();
+  db._syncTs=db._syncTs||Date.now();fillU(db);
   if(db.items.some(i=>!i.lots)){db.items.forEach(i=>{if(i.lots)return;const l={id:uid(),date:'',qty:Math.max(i.bought||0,i.qty||0),rem:i.qty||0,uc:i.unit_cost||0};i.lots=[l];
     db.uses.filter(u=>u.iid==i.id&&!u.al).forEach(u=>u.al=[{lid:l.id,qty:u.qty,cost:u.cost}]);delete i.qty;delete i.unit_cost;delete i.bought});save()}}
 const VK='buildledger.vault',FK='buildledger.fails',ITER=600000,TE=new TextEncoder(),TD=new TextDecoder();
 let KEY=null,META=null,AUTH=null,_t,_busy=Promise.resolve(),_last=Date.now();
-let SYNC_URL=null,SYNC_ONLINE=false,SYNC_QUEUE=[],SYNC_BUSY=false,SYNC_LAST=0;
-let SQL_DB=null,SQL_READY=false;
+const SK='buildledger.syncinfo'; /* not secret: {user,url,on}, shown read-only on the sign-in screen */
+let CFG={appName:'Build Ledger',serverUrl:'',apk:false,local:false}; /* from the add-on's /api/config */
+const SY={busy:null,t:null,ver:0,status:'',last:0,pendingRender:false,asked:false};
+let LOGIN_PW=null; /* memory only, until the first sync after unlocking */
 const b64=u=>{let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode(...u.subarray(i,i+32768));return btoa(s)};
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
@@ -70,26 +74,31 @@ async function deriveKey(pw,salt,iter){const base=await crypto.subtle.importKey(
 const aes=async(key,u8,aad)=>{const iv=rnd(12);return{iv,ct:new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:TE.encode(aad)},key,u8))}};
 const unaes=(key,iv,ct,aad)=>crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:TE.encode(aad)},key,ct).then(b=>new Uint8Array(b));
 const sha=async x=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',TE.encode(x)))].map(b=>b.toString(16).padStart(2,'0')).join('');
-const save=()=>{if(KEY){db._syncTs=Date.now();clearTimeout(_t);_t=setTimeout(flush,60)}};
-function flush(){clearTimeout(_t);if(!KEY||!AUTH)return _busy;const k=KEY,m=META,snap=TE.encode(JSON.stringify({db,auth:AUTH}));
+/* change tracking: each record gets _u (last changed) and deletions go to db._del, so devices can merge */
+let SHADOW=null;
+const recStr=r=>{const{_u,...x}=r||{};return JSON.stringify(x)};
+function shadowInit(){SHADOW=new Map();for(const c of COLS)for(const r of db[c]||[])SHADOW.set(c+':'+r.id,recStr(r));SHADOW.set('set',recStr(db.set))}
+function stamp(){if(!SHADOW)return shadowInit();const now=Date.now(),seen=new Set(['set']);
+  for(const c of COLS)for(const r of db[c]){const k=c+':'+r.id,s=recStr(r);seen.add(k);if(SHADOW.get(k)!==s){r._u=now;SHADOW.set(k,s)}}
+  const ss=recStr(db.set);if(SHADOW.get('set')!==ss){db.set._u=now;SHADOW.set('set',ss)}
+  for(const k of[...SHADOW.keys()])if(!seen.has(k)){db._del[k]=now;SHADOW.delete(k)}}
+const save=()=>{if(!KEY)return;stamp();db._syncTs=Date.now();if(AUTH?.sync?.on){AUTH.sync.dirty=1;SY.ver++;schedSync(4000)}clearTimeout(_t);_t=setTimeout(flush,60)};
+const saveQuiet=()=>{if(KEY){clearTimeout(_t);_t=setTimeout(flush,60)}}; /* store locally without marking a new local change */
+const vaultOf=async(k,m,mt,snap)=>{const{iv,ct}=await aes(k,snap,'vault');
+  return{v:3,mt:mt||0,salt:b64(m.salt),iter:m.iter,pw:{iv:b64(m.pw.iv),wk:b64(m.pw.wk)},rs:m.rs&&{salt:b64(m.rs.salt),iter:m.rs.iter,iv:b64(m.rs.iv),wk:b64(m.rs.wk)},iv:b64(iv),ct:b64(ct)}};
+const vaultNow=()=>vaultOf(KEY,META,AUTH.mt,TE.encode(JSON.stringify({db,auth:AUTH})));
+function flush(){clearTimeout(_t);if(!KEY||!AUTH)return _busy;const k=KEY,m=META,mt=AUTH.mt,snap=TE.encode(JSON.stringify({db,auth:AUTH}));
   _busy=_busy.then(async()=>{
-    try{
-      const{iv,ct}=await aes(k,snap,'vault');
-      const vault={v:3,salt:b64(m.salt),iter:m.iter,pw:{iv:b64(m.pw.iv),wk:b64(m.pw.wk)},rs:m.rs&&{salt:b64(m.rs.salt),iter:m.rs.iter,iv:b64(m.rs.iv),wk:b64(m.rs.wk)},iv:b64(iv),ct:b64(ct)};
-      const vaultJson=JSON.stringify(vault);
-      await sqlSaveVault(vaultJson);
-      localStorage.setItem(VK,vaultJson);
-    }catch(e){console.error(e);toast('Save error: '+(e.name||e.message||e))}
-  }).then(async()=>{
-    if(SYNC_ONLINE&&SYNC_URL&&!db.set.syncLocal){try{await syncPush()}catch(e){}}
+    try{await vaultSave(JSON.stringify(await vaultOf(k,m,mt,snap)));writeSyncInfo()}
+    catch(e){console.error(e);toast('Save error: '+(e.name||e.message||e))}
   });return _busy}
 
 const $=s=>document.querySelector(s),uid=()=>Math.random().toString(36).slice(2,10);
 norm();
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const m=n=>db.set.cur+(+n||0).toFixed(2),r4=n=>Math.round(n*1e4)/1e4;
-const today=()=>new Date().toISOString().slice(0,10);
-function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',2200)}
+const today=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)}; /* local date, not UTC */
+let _tt;function toast(t,ms){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(_tt);_tt=setTimeout(()=>e.style.display='none',ms||Math.max(2200,t.length*60))}
 let S={v:'list',id:null};
 const go=(v,id=null,sub)=>{S={v,id,sub};render();scrollTo(0,0)};
 const V=id=>db.vendors.find(x=>x.id==id),C=id=>db.customers.find(x=>x.id==id),PU=id=>db.purchases.find(x=>x.id==id),pTot=p=>p.lines.reduce((a,l)=>a+(l.total??l.price),0),pGst=p=>p.lines.reduce((a,l)=>a+(l.gst||0),0),st=b=>b.status||'Paid';
@@ -122,7 +131,7 @@ function sheet(title,fields,ok,okLabel='Save',extra=''){
     if(x.req&&(v[x.k]===''||Number.isNaN(v[x.k]))){e.focus();toast(x.l+' is required');return}}
     close();if(ok(v)===false)$('#sheet').classList.add('open')};
 }
-const close=()=>$('#sheet').classList.remove('open');
+const close=()=>{$('#sheet').classList.remove('open');if(SY.pendingRender){SY.pendingRender=false;render()}};
 $('#sheet').onclick=e=>{if(e.target.id=='sheet')close()};
 
 /* ---------- actions ---------- */
@@ -189,6 +198,7 @@ function mergeItems(){
   ],
   v=>{if(v.keep==v.into){toast('Pick two different items');return false}
     const keep=I(v.keep),into=I(v.into);if(!keep||!into)return false;
+    if(keep.unit.toLowerCase()!=into.unit.toLowerCase()&&!confirm(`'${keep.name}' is in ${keep.unit} but '${into.name}' is in ${into.unit}. Merge anyway?`))return false;
     const keepVal=ival(keep),keepQty=iq(keep),intoVal=ival(into),intoQty=iq(into);
     const totQty=r4(keepQty+intoQty),totVal=r4(keepVal+intoVal);
     db.uses.filter(u=>u.iid==into.id).forEach(u=>{u.iid=keep.id});
@@ -196,8 +206,8 @@ function mergeItems(){
     into.lots.forEach(l=>{l.id=uid();keep.lots.push(l)});
     keep.min=Math.max(keep.min??0,into.min??0);
     db.items=db.items.filter(x=>x.id!=into.id);
-    save();close();render();toast(`Merged '${esc(into.name)}' into '${esc(keep.name)}'. Combined: ${r4(totQty)} ${esc(keep.unit)} @ ${m(totQty>0?totVal/totQty:0)}`);return true},
-  'Merge','Averages unit cost across remaining quantities. All project costs and purchase lines are re-pointed to the kept item. Units must match.');
+    save();close();render();toast(`Merged '${into.name}' into '${keep.name}'. Now ${r4(totQty)} ${keep.unit} on hand, average ${m(totQty>0?totVal/totQty:0)} each`);return true},
+  'Merge','The lots of both items are kept, each with its own unit cost, so project costs stay exact. All project costs and purchase lines are re-pointed to the kept item. Only merge items that use the same unit.');
   const optsKeep=withStock.map(i=>`<option value="${esc(i.id)}">${esc(i.name)} — ${r4(iq(i))} ${esc(i.unit)} on hand</option>`).join('');
   $('#f_keep').innerHTML=optsKeep;
   const updInto=()=>{const k=$('#f_keep').value;$('#f_into').innerHTML=withStock.filter(i=>i.id!=k).map(i=>`<option value="${esc(i.id)}">${esc(i.name)} — ${r4(iq(i))} ${esc(i.unit)} on hand</option>`).join('')};
@@ -336,13 +346,13 @@ function contactForm(kind,x){
 const cblock=x=>CF.filter(([k])=>x[k]).map(([k,l])=>`<div class="mu" style="white-space:pre-line">${l}: ${esc(x[k])}</div>`).join('');
 function delContact(kind,id){if(!confirm('Delete this record?'))return;db[kind]=db[kind].filter(x=>x.id!=id);dropDocs(d=>d.kind==(kind=='vendors'?'vend':'cust')&&d.rid==id);save();go('books',null,kind=='vendors'?'vend':'cust')}
 function purchForm(vid){
-  if(!db.vendors.length){toast('Add a vendor first (Books, Vendors)');return}
+  if(!db.vendors.length){if(confirm('Add a vendor first (Books, Vendors). Or scan a receipt now: the vendor is created from it. Scan a receipt?'))scanReceipt();return}
   sheet('New purchase',[{k:'vid',l:'Vendor',v:vid||db.vendors[0].id,opts:db.vendors.map(x=>[x.id,x.name])},{k:'inv',l:'Vendor invoice number',req:1},
     {k:'date',l:'Invoice date',t:'date',v:today()},
     {k:'mode',l:'GST on this invoice',v:'inc',opts:[['inc','Line prices include GST'],['exc','GST is added on top'],['none','No GST']]},{k:'rate',l:'GST rate (%)',t:'number',v:db.set.gst??10},{k:'notes',l:'Notes',t:'area'}],
     v=>{const p={id:uid(),no:nextNo(v.date,'PUR',db.purchases),vid:v.vid,inv:v.inv,date:v.date,gstMode:v.mode,gstRate:v.rate||0,notes:v.notes,lines:[]};db.purchases.push(p);save();go('purch',p.id)},
     'Next: add items','Enter the vendor invoice details, then add each line. GST you pay is tracked separately and is not counted in stock cost.');
-  scanBtn();
+  const sb=document.createElement('button');sb.type='button';sb.className='g';sb.style.cssText='width:100%;margin:8px 0';sb.textContent='Scan a receipt instead (fills in the items)';sb.onclick=scanReceipt;$('#sbody').querySelector('h2').after(sb);
 }
 function lineForm(pid){
   const pu=PU(pid);
@@ -405,7 +415,7 @@ function booksView(a){
   const chip=b=>`<span class="chip" ${st(b)!='Paid'?'style="color:var(--wn);border-color:var(--wn)"':''}>${st(b)}</span>`;
   let add='',list='';
   if(t=='vend'){add=`<button onclick="contactForm('vendors')">New vendor</button>`;list=db.vendors.map(x=>`<div class="card tap" onclick="go('vend','${x.id}')"><div class="row"><b>${esc(x.name)}</b><span>${m(db.purchases.filter(p=>p.vid==x.id).reduce((q,p)=>q+pTot(p),0))}</span></div><div class="mu">${esc(x.mobile||x.phone||x.email||'')}</div></div>`).join('')}
-  if(t=='pur'){add=`<button onclick="purchForm()">New purchase</button>`;list=[...db.purchases].sort((p,q)=>q.date.localeCompare(p.date)).map(p=>`<div class="card tap" onclick="go('purch','${p.id}')"><div class="row"><b>${esc(p.inv)}</b><b>${m(pTot(p))}</b></div><div class="mu">${esc(V(p.vid)?.name)} · ${esc(p.date)}</div></div>`).join('')}
+  if(t=='pur'){add=`<div class="btns" style="margin:0"><button class="g" onclick="scanReceipt()">Scan receipt</button><button onclick="purchForm()">New purchase</button></div>`;list=[...db.purchases].sort((p,q)=>q.date.localeCompare(p.date)).map(p=>`<div class="card tap" onclick="go('purch','${p.id}')"><div class="row"><b>${esc(p.inv)}</b><b>${m(pTot(p))}</b></div><div class="mu">${esc(V(p.vid)?.name)} · ${esc(p.date)}</div></div>`).join('')}
   if(t=='cust'){add=`<button onclick="contactForm('customers')">New customer</button>`;list=db.customers.map(x=>`<div class="card tap" onclick="go('cust','${x.id}')"><div class="row"><b>${esc(x.name)}</b><span>${m(db.bills.filter(b=>b.cid==x.id).reduce((q,b)=>q+b.price,0))}</span></div><div class="mu">${esc(x.mobile||x.phone||x.email||'')}</div></div>`).join('')}
   if(t=='inv')list=[...db.bills].sort((p,q)=>q.date.localeCompare(p.date)).map(b=>`<div class="card tap" onclick="showBill('${b.id}')"><div class="row"><b>${esc(b.no)}</b><b>${m(b.price)}</b></div><div class="mu">${esc(b.date)} · ${esc(b.customer||'No customer')} ${chip(b)}</div></div>`).join('');
   a.innerHTML=`<div class="row"><h1>Books</h1>${add}</div><div class="btns">${tabs.map(([k,l])=>`<button class="${t==k?'':'g'}" onclick="S.sub='${k}';render()">${l}</button>`).join('')}</div>`+(list||'<p class="mu">Nothing here yet. Invoices are created from a project page.</p>');
@@ -459,7 +469,7 @@ function render(){
       '<div class="mu">'+esc(p.status)+(p.ref?' · '+esc(p.ref):'')+'</div>'+(p.tags||'').split(',').filter(t=>t.trim()).map(t=>'<span class="chip">'+esc(t.trim())+'</span>').join('')+'</div>').join('')
       ||'<p class="mu">No projects yet. Create one to start tracking its build cost.</p>');
   else if(S.v=='proj')projView(a);
-  else if(S.v=='stock')a.innerHTML='<div class="row"><h1>Stock</h1><div class="btns" style="margin:0"><button class="g" onclick="mergeItems()">Merge</button><button onclick="itemForm()">New item</button></div></div>'+
+  else if(S.v=='stock')a.innerHTML='<div class="row"><h1>Stock</h1><div class="btns" style="margin:0"><button class="g" onclick="mergeItems()">Merge</button><button class="g" onclick="scanReceipt()">Scan receipt</button><button onclick="itemForm()">New item</button></div></div>'+
     (db.items.map(i=>{const tq=i.lots.reduce((a,l)=>a+l.qty,0),pc=Math.max(0,Math.min(100,iq(i)/(tq||1)*100)),ls=i.lots.filter(l=>l.rem>0),low=i.min>0&&iq(i)<i.min;
       return '<div class="card tap'+(low?' low':'')+'" onclick="itemSheet(\''+i.id+'\')"><div class="row"><b>'+esc(i.name)+'</b><span>'+r4(iq(i))+' '+esc(i.unit)+'</span></div>'+
       (ls.map(l=>'<div class="mu">'+esc(l.date||'Earlier')+' · '+r4(l.rem)+' '+esc(i.unit)+' @ '+m(l.uc)+'</div>').join('')||'<div class="mu">Out of stock</div>')+
@@ -478,10 +488,7 @@ function render(){
     '<label for="s5">GST rate (%) used as the default on invoices</label><input id="s5" type="number" step="any" value="'+(db.set.gst??10)+'">'+
     '<label for="s3">Currency symbol</label><input id="s3" value="'+esc(db.set.cur)+'" maxlength="3">'+
     '<div class="btns"><button onclick="saveSet()">Save settings</button></div></div>'+
-    (SYNC_URL||AUTH?.user?'<div class="card"><b>Server sync</b><div class="row" style="margin-top:6px"><span>Status</span><b>'+(SYNC_ONLINE?'Connected':'Offline / local')+'</b></div>'+
-    (AUTH?.user?'<div class="row"><span>Sync username</span><b>'+esc(AUTH.user)+'</b></div>':'')+
-    (SYNC_URL?'<div class="mu">Server: '+esc(SYNC_URL)+'</div>':'')+
-    '<div class="btns"><button class="g" onclick="syncNow().then(r=>toast(r?.ok?\'Synced with server\':\'Sync failed: \'+(r?.reason||\'check server URL\')))">Sync now</button></div></div>':'')+
+    syncCard()+
     '<div class="card"><b>Security</b><div class="mu">Everything on this device is encrypted with AES-256-GCM. Your password (PBKDF2-SHA-256, 600,000 rounds) unlocks a random data key, and your recovery key can unlock it too if you forget the password.</div>'+
     '<div class="row" style="margin-top:8px"><span>Two-factor authentication</span><b>'+(AUTH?.totp?.on?'On':'Off')+'</b></div>'+
     '<div class="row"><span>Recovery key</span><b>'+(META?.rs?'Set up':'Not set')+'</b></div>'+
@@ -489,7 +496,8 @@ function render(){
     '<label for="al">Lock automatically after</label><select id="al" onchange="AUTH.auto=+this.value;save();toast(\'Saved\')">'+[1,5,15,30].map(x=>'<option value="'+x+'" '+(x==(AUTH?.auto||5)?'selected':'')+'>'+x+' minute'+(x>1?'s':'')+' idle</option>').join('')+'</select></div>'+
     '<div class="card"><p class="mu">Data, documents and photos are stored encrypted on this device. The encrypted export includes everything plus the app code, so you can import it on another server or device.</p>'+
     '<div class="btns"><button onclick="exportEnc()">Export everything (encrypted)</button><button class="g" onclick="exportPlain()">Plain zip (not encrypted)</button><button class="g" onclick="$(\'#imp\').click()">Import backup</button></div>'+
-    '<input id="imp" type="file" accept=".zip,.json,.blx,application/zip,application/json" hidden onchange="imp(this.files[0])"></div>';
+    '<input id="imp" type="file" accept=".zip,.json,.blx,application/zip,application/json" hidden onchange="imp(this.files[0])"></div>'+
+    '<div class="card"><b>Erase this device</b><div class="mu">Removes all data, documents and the password from this browser only. Export a backup first. The copy on your sync server is not touched.</div><div class="btns"><button class="d" onclick="eraseAll()">Erase this device</button></div></div>';
 }
 function projView(a){
   const p=P(S.id);if(!p)return go('list');
@@ -523,7 +531,15 @@ let _idb;const idb=()=>_idb||(_idb=new Promise((res,rej)=>{const r=indexedDB.ope
 const tx=async(mode,fn)=>{const d=await idb();return new Promise((res,rej)=>{const t=d.transaction('blobs',mode),q=fn(t.objectStore('blobs'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})};
 const blobPut=async(id,blob)=>{const{iv,ct}=await aes(KEY,new Uint8Array(await blob.arrayBuffer()),id);return tx('readwrite',s=>s.put({id,iv,ct,type:blob.type}))};
 const blobDel=id=>tx('readwrite',s=>s.delete(id));
-const blobGet=async id=>{const r=await tx('readonly',s=>s.get(id));if(!r)return null;if(r.blob)return r;return{id,blob:new Blob([await unaes(KEY,r.iv,r.ct,id)],{type:r.type})}};
+/* After this device joins a synced account it uses the account's key; files saved before that are still
+   readable with the previous key (kept, encrypted, in the vault) and are re-encrypted in the background. */
+const oldKeys=async()=>Promise.all((AUTH?.oldKeys||[]).map(k=>crypto.subtle.importKey('raw',unb64(k),{name:'AES-GCM'},false,['decrypt'])));
+const blobGet=async id=>{const r=await tx('readonly',s=>s.get(id));if(!r)return null;if(r.blob)return r;
+  for(const k of[KEY,...await oldKeys()]){try{return{id,blob:new Blob([await unaes(k,r.iv,r.ct,id)],{type:r.type}),old:k!==KEY}}catch(e){}}
+  throw new Error('key')};
+async function reencryptDocs(){if(!AUTH?.oldKeys?.length)return;let left=0;
+  for(const d of db.docs){try{const r=await blobGet(d.id);if(r&&r.old)await blobPut(d.id,r.blob)}catch(e){left++}}
+  if(!left){delete AUTH.oldKeys;saveQuiet()}}
 async function migrateBlobs(){const all=await tx('readonly',s=>s.getAll()).catch(()=>[]);for(const r of all||[])if(r.blob)await blobPut(r.id,r.blob)}
 const refNo=(k,id)=>k=='bill'?db.bills.find(b=>b.id==id)?.no:k=='purch'?(PU(id)?.no||PU(id)?.inv):k=='proj'?P(id)?.name:k=='vend'?V(id)?.name:C(id)?.name;
 const safe=x=>String(x||'file').replace(/[^\w.\- ]+/g,'_');
@@ -550,86 +566,194 @@ async function viewDoc(id){const d=db.docs.find(x=>x.id==id),r=await blobGet(id)
 function delDoc(id){if(!confirm('Delete this document from this device?'))return;const d=db.docs.find(x=>x.id==id);blobDel(id).catch(()=>{});db.docs=db.docs.filter(x=>x.id!=id);save();docsRefresh(d.kind,d.rid)}
 function dropDocs(f){db.docs.filter(f).forEach(d=>blobDel(d.id).catch(()=>{}));db.docs=db.docs.filter(d=>!f(d))}
 
-/* ---------- scan details from a photo (free, in-browser OCR) ---------- */
-const loadOcr=()=>window.Tesseract?Promise.resolve():new Promise((res,rej)=>{const e=document.createElement('script');e.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';e.onload=res;e.onerror=rej;document.head.append(e)});
-async function initSqlStorage(){SQL_READY=true}
-async function sqlSaveVault(vaultJson){
-  localStorage.setItem(VK,vaultJson);
-}
-async function sqlLoadVault(){
-  return localStorage.getItem(VK);
-}
-async function sqlGet(k){
-  return localStorage.getItem('bl.kv.'+k);
-}
-async function sqlSet(k,v){
-  localStorage.setItem('bl.kv.'+k,v);
-}
+/* ---------- scanning (free, in-browser OCR; the text reader is served by the add-on) ---------- */
+const loadScript=(src,sri)=>new Promise((res,rej)=>{const e=document.createElement('script');e.src=src;if(sri){e.integrity=sri;e.crossOrigin='anonymous'}e.onload=res;e.onerror=rej;document.head.append(e)});
+let OCR_OPTS=null,_ocrW=null,OCR_STATUS=()=>{};
+async function loadOcr(){if(window.Tesseract&&OCR_OPTS)return;const v=new URL('vendor/',location.href).href;
+  try{await loadScript(v+'tesseract/tesseract.min.js');OCR_OPTS={workerPath:v+'tesseract/worker.min.js',corePath:v+'tesseract-core',langPath:v+'lang'}}
+  catch(e){await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js','sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F');OCR_OPTS={}}}
+/* scale to a size the reader likes, greyscale and stretch contrast: much better results on phone photos */
+async function prepImage(f){const bm=await createImageBitmap(f),long=Math.max(bm.width,bm.height),k=Math.min(2.5,Math.max(1,1600/long),2400/long);
+  const c=document.createElement('canvas');c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);const g=c.getContext('2d');g.drawImage(bm,0,0,c.width,c.height);
+  const im=g.getImageData(0,0,c.width,c.height),d=im.data,h=new Uint32Array(256);
+  for(let i=0;i<d.length;i+=4){const y=(d[i]*299+d[i+1]*587+d[i+2]*114)/1000|0;d[i]=y;h[y]++}
+  const n=d.length/4;let lo=0,hi=255,a=0;while(lo<254&&(a+=h[lo])<n*.02)lo++;a=0;while(hi>1&&(a+=h[hi])<n*.02)hi--;if(hi-lo<20){lo=0;hi=255}
+  for(let i=0;i<d.length;i+=4){const y=Math.max(0,Math.min(255,(d[i]-lo)*255/(hi-lo)));d[i]=d[i+1]=d[i+2]=y}
+  g.putImageData(im,0,0);return c}
+async function ocrText(file,status){OCR_STATUS=status||(()=>{});OCR_STATUS('Preparing the photo…');const img=await prepImage(file);
+  OCR_STATUS('Loading the text reader (first time only)…');await loadOcr();
+  if(!_ocrW)_ocrW=await Tesseract.createWorker('eng',1,{...OCR_OPTS,logger:m=>{if(m.status=='recognizing text')OCR_STATUS('Reading… '+Math.round(m.progress*100)+'%')}});
+  const r=await _ocrW.recognize(img);return r.data.text||''}
+/* ---------- local vault storage: localStorage, mirrored to IndexedDB in case the browser clears one ---------- */
+async function vaultSave(json){let lsOk=true;try{localStorage.setItem(VK,json)}catch(e){lsOk=false}
+  try{await tx('readwrite',s=>s.put({id:'__vault__',json}))}catch(e){if(!lsOk)throw e}
+  if(!lsOk&&!vaultSave.warned){vaultSave.warned=1;toast('Browser storage is full. Your data is saved in the backup store; export a backup soon.',6000)}}
+async function vaultLoad(){const v=localStorage.getItem(VK);if(v)return v;
+  try{const r=await tx('readonly',s=>s.get('__vault__'));if(r&&r.json){try{localStorage.setItem(VK,r.json)}catch(e){}return r.json}}catch(e){}return null}
+function writeSyncInfo(){try{const s=AUTH?.sync;localStorage.setItem(SK,JSON.stringify({user:AUTH?.user||'',url:s?.on?s.url:'',on:!!s?.on}))}catch(e){}}
+const syncInfo=()=>{try{return JSON.parse(localStorage.getItem(SK))||{}}catch(e){return{}}};
 
-
-/* ---------- sync queue (local-first, server second) ----------*/
-async function syncPush(){
-  if(!SYNC_URL||!KEY||!AUTH)return {ok:false,reason:'no server or not unlocked'};
-  if(SYNC_BUSY)return {ok:false,reason:'busy'};
-  SYNC_BUSY=true;
-  try{
-    let rev=0;
-    try{const r=await fetch(SYNC_URL+'/api/kdf?user='+encodeURIComponent(AUTH.user||''));const j=await r.json();rev=j.rev||0}catch(e){}
-    const k=KEY,m=META,snap=TE.encode(JSON.stringify({db,auth:AUTH}));
-    const{iv,ct}=await aes(k,snap,'vault');
-    const vault={v:3,salt:b64(m.salt),iter:m.iter,pw:{iv:b64(m.pw.iv),wk:b64(m.pw.wk)},rs:m.rs&&{salt:b64(m.rs.salt),iter:m.rs.iter,iv:b64(m.rs.iv),wk:b64(m.rs.wk)},iv:b64(iv),ct:b64(ct)};
-    const authHash=AUTH.authHash||sha(String(AUTH));
-    const resp=await fetch(SYNC_URL+'/api/vault',{
-      method:'PUT',headers:{'X-User':AUTH.user||'','X-Auth':authHash,'Content-Type':'application/json'},
-      body:JSON.stringify({baseRev:rev,vault})});
-    if(resp.status===409){const j=await resp.json();return {ok:false,reason:'conflict',serverRev:j.serverRev}}
-    if(!resp.ok)return {ok:false,reason:'http '+resp.status};
-    const j=await resp.json();
-    SYNC_LAST=Date.now();SYNC_QUEUE=[];save();
-    return {ok:true,rev:j.rev};
-  }catch(e){return {ok:false,reason:e.message}}finally{SYNC_BUSY=false}
-}
-async function syncPull(){
-  if(!SYNC_URL||!KEY)return {ok:false,reason:'no server or not unlocked'};
-  try{
-    const resp=await fetch(SYNC_URL+'/api/vault',{headers:{'X-User':AUTH&&AUTH.user?AUTH.user:'','X-Auth':AUTH&&AUTH.authHash?AUTH.authHash:''}});
-    if(resp.status===404)return {ok:true,reason:'no server vault',pulled:false};
-    if(!resp.ok)return {ok:false,reason:'http '+resp.status};
-    const v=await resp.json();
-    const dek=await unwrapDek(await kek(AUTH.pw||'',unb64(v.salt),v.iter),unb64(v.pw.iv),unb64(v.pw.wk));
-    const o=JSON.parse(TD.decode(await unaes(dek,unb64(v.iv),unb64(v.ct),'vault')));
-    if(o.db&&o.db._syncTs&&db._syncTs&&o.db._syncTs>db._syncTs){
-      db=o.db;AUTH=o.auth||AUTH;norm();save();SYNC_LAST=Date.now();
-      return {ok:true,pulled:true,rev:v.rev};
-    }
-    return {ok:true,pulled:false,rev:v.rev};
-  }catch(e){return {ok:false,reason:e.message}}
-}
-async function syncNow(){
-  if(SYNC_BUSY)return;
-  const pushRes=await syncPush();
-  if(pushRes.reason==='conflict'){
-    const pullRes=await syncPull();
-    if(pullRes.pulled){SYNC_QUEUE=[];save()}
-  }
-  return pushRes
-}
-function enqueueSync(op){
-  if(!db.set||db.set.syncLocal===false)SYNC_QUEUE.push({op,ts:Date.now()});
-  save()
-}
-function detectServer(){
-  if(SYNC_URL)return SYNC_ONLINE;
-  return fetch('/api/ping',{cache:'no-store'}).then(r=>r.ok).then(ok=>{
-    SYNC_ONLINE=ok;if(ok&&!SYNC_URL)SYNC_URL='';return ok
-  }).catch(()=>{SYNC_ONLINE=false;return false})
-}
-async function syncLoop(){
-  await detectServer();
-  if(SYNC_ONLINE&&SYNC_QUEUE.length&&KEY){await syncNow()}
-  setTimeout(syncLoop,15000)
-}
-setTimeout(syncLoop,2000)
+/* ---------- server sync ----------
+   The server only ever receives the encrypted vault. Each device keeps a full copy and merges changes record by
+   record (newest change wins, deletions are remembered), so devices can work offline and sync later. */
+const cleanUrl=u=>String(u||'').trim().replace(/\/+$/,'');
+async function mkTok(user,pw){const base=await crypto.subtle.importKey('raw',TE.encode(pw),'PBKDF2',false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:TE.encode('buildledger-auth|'+user.toLowerCase()),iterations:ITER,hash:'SHA-256'},base,256);
+  return[...new Uint8Array(bits)].map(b=>b.toString(16).padStart(2,'0')).join('')}
+async function api(path,opt={},c={}){
+  const url=c.url||AUTH.sync.url,h={'X-User':c.user||AUTH.sync.user,'X-Auth':c.tok||AUTH.tok};
+  const leg=c.legacy!==undefined?c.legacy:AUTH?.legacyH;if(leg)h['X-Legacy-Auth']=leg;
+  Object.assign(h,opt.headers||{});if(opt.body)h['Content-Type']='application/json';
+  const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),20000);
+  try{const r=await fetch(cleanUrl(url)+path,{method:opt.method||'GET',headers:h,body:opt.body,cache:'no-store',signal:ctl.signal});
+    let j=null;try{j=await r.json()}catch(e){}return{status:r.status,j}}
+  catch(e){throw Object.assign(new Error('offline'),{code:'offline'})}finally{clearTimeout(tm)}}
+const authErr=()=>Object.assign(new Error('auth'),{code:'auth'});
+/* GET the server copy; follows "moved" pointers when follow=true */
+async function getServer(c={}){const r=await api('/api/vault',{},c);
+  if(r.status==401||r.status==403)throw authErr();
+  if(r.status==404)return{kind:'none'};
+  if(r.status==410)return{kind:'deleted'};
+  if(r.status!=200||!r.j)throw Object.assign(new Error('Server error '+r.status),{code:'server'});
+  if(r.j.state=='moved')return{kind:'moved',url:cleanUrl(r.j.url)};
+  return{kind:'vault',v:r.j,rev:r.j.rev}}
+/* Decrypt the server copy. If it was made with another device's key, unlock it with the password and adopt that key. */
+async function openServer(v,pw){
+  try{const o=JSON.parse(TD.decode(await unaes(KEY,unb64(v.iv),unb64(v.ct),'vault')));
+    if((v.mt||0)>(AUTH.mt||0)){META=metaOf(v);AUTH.mt=v.mt;toast('Your password or recovery key was changed on another device. Use the new password next time you sign in.',6000)}
+    return o}catch(e){}
+  if(!pw)throw Object.assign(new Error('key'),{code:'key'});
+  const m=metaOf(v);let dek;try{dek=await unwrapDek(await kek(pw,m.salt,m.iter),m.pw.iv,m.pw.wk)}catch(e){throw Object.assign(new Error('pw'),{code:'pw'})}
+  const o=JSON.parse(TD.decode(await unaes(dek,unb64(v.iv),unb64(v.ct),'vault')));
+  AUTH.oldKeys=AUTH.oldKeys||[];AUTH.oldKeys.push(b64(new Uint8Array(await crypto.subtle.exportKey('raw',KEY))));
+  KEY=dek;META=m;AUTH.mt=v.mt||Date.now();setTimeout(reencryptDocs,500);
+  if(m.rs)AUTH.notice='This device now shares the encryption key of your synced account. Use the recovery key from the device where you first set up sync.';
+  return o}
+/* Merge server copy (base) with this device (over): newest change wins; deletions win over older edits. */
+function mergeDb(base,over){
+  const out={...base},del={...(base._del||{})},cut=Date.now()-365*864e5;
+  for(const[k,t]of Object.entries(over._del||{}))if(!(del[k]>=t))del[k]=t;
+  for(const k in del)if(del[k]<cut)delete del[k];
+  /* a server copy written by v1.0.3 has no deletion history: if this device is newer, it is the reference */
+  const legacyOld=!base._del&&(over._syncTs||0)>=(base._syncTs||0);
+  const gone=(c,r)=>del[c+':'+r.id]>=(r._u||0);
+  for(const c of COLS){const A=base[c]||[],O=over[c]||[],om=new Map(O.map(r=>[r.id,r])),seen=new Set(),res=[];
+    for(const r of A){const o=om.get(r.id);let w=r;if(o){seen.add(r.id);if((o._u||0)>(r._u||0))w=o}else if(legacyOld)continue;
+      if(!gone(c,w))res.push(w)}
+    const extra=O.filter(r=>!seen.has(r.id)&&!gone(c,r));
+    out[c]=c=='projects'?[...extra,...res]:[...res,...extra]}
+  out.set=((over.set?._u||0)>(base.set?._u||0))?over.set:(base.set||over.set);
+  out._del=del;out._syncTs=Math.max(base._syncTs||0,over._syncTs||0);return out}
+function applyDb(d){db=d;norm();shadowInit();saveQuiet();if($('#sheet').classList.contains('open'))SY.pendingRender=true;else if(!$('#lock'))render()}
+function schedSync(ms){clearTimeout(SY.t);if(AUTH?.sync?.on)SY.t=setTimeout(()=>syncNow(),ms)}
+function syncNow(opt={}){if(!KEY||!AUTH?.sync?.on||!AUTH.sync.url)return Promise.resolve({ok:false,reason:'Sync is off'});
+  if(SY.busy)return SY.busy;
+  SY.busy=syncRun(opt).then(r=>{SY.status=r.ok?'Up to date':r.reason;return r},e=>{const c=e.code;
+    SY.status=c=='offline'?'Offline. Will retry automatically.':c=='auth'?'The server did not accept your sign-in.':c=='key'||c=='pw'?'Needs your password to unlock the server copy.':'Sync error: '+(e.message||e);
+    if((c=='auth'||c=='key'||c=='pw')&&!SY.asked&&!$('#lock')){SY.asked=true;reauthForm(c)}
+    return{ok:false,reason:SY.status,code:c}}).finally(()=>{SY.busy=null;LOGIN_PW=null;if(S.v=='more'&&!$('#sheet').classList.contains('open'))render()});
+  return SY.busy}
+async function syncRun(opt){const s=AUTH.sync,pw=opt.pw||LOGIN_PW;
+  if(AUTH.pendingOld)await tellOldServer();
+  if(AUTH.rot){const r=await api('/api/auth/rotate',{method:'POST',headers:{'X-Auth':AUTH.rot.old,'X-New-Auth':AUTH.rot.new}});
+    if(r.status==200||r.status==401||r.status==403){AUTH.tok=AUTH.rot.new;delete AUTH.rot;saveQuiet()}else throw Object.assign(new Error('Server error '+r.status),{code:'server'})}
+  for(let i=0;i<5;i++){
+    const srv=await getServer(),url=s.url;delete AUTH.legacyH;
+    if(srv.kind=='deleted'&&!s.reset){s.on=false;s.dirty=0;AUTH.notice='Sync was turned off on another device and the copy on the server was deleted. Everything on this device has been kept.';saveQuiet();return{ok:true,state:'deleted'}}
+    if(srv.kind=='moved'&&!s.reset){if(srv.url&&srv.url!==url){s.url=srv.url;s.rev=0;AUTH.notice='Sync was moved to '+srv.url+' on another device. This device now syncs there too.';saveQuiet();continue}
+      throw Object.assign(new Error('The server points to itself'),{code:'server'})}
+    const v0=SY.ver;let need=!!s.dirty||srv.kind!='vault'||!!s.reset;
+    if(srv.kind=='vault'&&(srv.rev!==s.rev||opt.force)){
+      const o=await openServer(srv.v,pw),base=o.db||fresh();fillU(base);
+      const merged=mergeDb(base,db);need=need||JSON.stringify(merged)!==JSON.stringify(base);applyDb(merged);s.rev=srv.rev}
+    if(!need){s.last=Date.now();saveQuiet();return{ok:true}}
+    const r=await api('/api/vault',{method:'PUT',body:JSON.stringify({baseRev:srv.kind=='vault'?srv.rev:0,vault:await vaultNow(),reset:!!s.reset})});
+    if(r.status==401||r.status==403)throw authErr();
+    if(r.status==409||r.status==410)continue; /* someone else synced first, or the server state changed: start over */
+    if(r.status!=200)throw Object.assign(new Error('Server error '+r.status),{code:'server'});
+    s.rev=r.j.rev;delete s.reset;if(SY.ver===v0)s.dirty=0;s.last=Date.now();saveQuiet();return{ok:true,pushed:true}}
+  throw Object.assign(new Error('Too many changes at once, will retry'),{code:'server'})}
+function reauthForm(code){
+  sheet(code=='auth'?'Sign in to the sync server':'Unlock the server copy',[{k:'pw',l:'Password you use on your other devices',t:'password',req:1}],
+    v=>{(async()=>{toast('Checking…');const s=AUTH.sync;try{
+        if(code=='auth'){const tok=await mkTok(s.user,v.pw),st=await getServer({tok});if(st.kind=='vault'||st.kind=='none'||st.kind=='moved'||st.kind=='deleted')AUTH.tok=tok}
+        SY.asked=false;const r=await syncNow({pw:v.pw,force:true});toast(r.ok?'Synced':r.reason)}catch(e){toast(e.code=='auth'?'That password was not accepted by the server.':'Could not reach the server.')}})();return true},
+    'Continue',code=='auth'?'The server did not accept this device. This happens when the password was changed on another device. Enter the current password; this device will then use it too.':'Your data on the server was encrypted on another device. Enter the password used there to unlock it and merge it with this device.')}
+/* First-time connection of this device to a server (sign-up, turning sync on, changing server). */
+async function probe(url,user,tok,legacy,follow=true){url=cleanUrl(url);
+  for(let i=0;i<4;i++){let st;try{st=await getServer({url,user,tok,legacy})}catch(e){return{err:e.code=='auth'?'auth':'offline',url}}
+    if(follow&&st.kind=='moved'&&st.url&&st.url!==url){url=st.url;continue}return{...st,url}}
+  return{err:'offline',url}}
+const probeMsg=r=>r.err=='auth'?'This username already exists on that server with a different password.':'Could not reach the server at '+r.url+'. Check the address and that the add-on is running.';
+function setSync(user,url,tok,rev,reset){AUTH.user=user;AUTH.tok=tok;AUTH.sync={on:true,url:cleanUrl(url),user,rev:rev||0,dirty:1,...(reset?{reset:true}:{})};SY.status='';SY.asked=false}
+/* ---------- sync settings (More page) ---------- */
+const httpOk=u=>/^https?:\/\/[^\s/]+/i.test(cleanUrl(u));
+const defUrl=()=>AUTH?.sync?.url||CFG.serverUrl||(CFG.local?location.origin:'');
+function syncCard(){const s=AUTH?.sync,on=s?.on;
+  const n=AUTH?.notice?`<div class="card low" style="margin:8px 0">${esc(AUTH.notice)}<div class="btns"><button class="g" onclick="delete AUTH.notice;saveQuiet();render()">OK</button></div></div>`:'';
+  if(!on)return`<div class="card"><b>Server sync</b>${n}<div class="mu">Off. Your data is stored on this device only.</div><div class="btns"><button onclick="syncOnForm()">Turn on sync</button></div></div>`;
+  return`<div class="card"><b>Server sync</b>${n}<div class="row" style="margin-top:6px"><span>Status</span><b id="systat">${esc(SY.busy?'Syncing…':SY.status||'Waiting to sync')}</b></div>
+  <div class="row"><span>Username</span><b>${esc(s.user)}</b></div><div class="row"><span>Last synced</span><b>${s.last?esc(new Date(s.last).toLocaleString()):'Not yet'}</b></div>
+  <div class="mu" style="overflow-wrap:anywhere">Server: ${esc(s.url)}</div><div class="mu">Changes sync automatically. Photos and documents stay on the device where you added them.</div>
+  <div class="btns"><button class="g" onclick="syncNow({force:true}).then(r=>toast(r.ok?'Synced with server':r.reason))">Sync now</button><button class="g" onclick="syncChangeForm()">Change server</button><button class="g" onclick="syncOffForm()">Turn off sync</button></div></div>`}
+function syncOnForm(){
+  sheet('Turn on sync',[{k:'user',l:'Username (the same on all your devices)',v:AUTH.sync?.user||AUTH.user||'',req:1},{k:'url',l:'Server URL',t:'url',v:defUrl(),req:1,ph:'https://build-ledger.yourdomain.com'},{k:'pw',l:'Your password',t:'password',req:1}],
+    v=>{(async()=>{if(!httpOk(v.url)){toast('Enter the full address, starting with https://');return}
+      if(!await verifyPw(v.pw)){toast('Password is wrong');return}
+      toast('Connecting…',20000);const tok=await mkTok(v.user,v.pw),r=await probe(v.url,v.user,tok,AUTH.legacyH||await sha(v.pw));
+      if(r.err=='auth')return accountPwForm(v.user,r.url);
+      if(r.err){toast(probeMsg(r),7000);return}
+      setSync(v.user,r.url,tok,0,r.kind=='deleted');const res=await syncNow({pw:v.pw,force:true});
+      if(!res.ok&&res.code=='auth'){AUTH.sync.on=false;saveQuiet();render();toast(res.reason,7000);return}
+      saveQuiet();render();toast(res.ok?(r.kind=='vault'?'Sync is on. The data on the server was merged with this device.':'Sync is on. Your data is now on the server.'):res.reason,7000)})();return true},
+    'Turn on sync','You enter the server address only once. On your other devices, sign up with the same username, password and server URL and your data appears there.')}
+/* The account already exists on the server with another password (set on another device): join it with that password. */
+function accountPwForm(user,url){
+  sheet('Join your existing account',[{k:'pw',l:'Password you use on your other devices',t:'password',req:1}],
+    v=>{(async()=>{toast('Checking…',20000);const tok=await mkTok(user,v.pw),r=await probe(url,user,tok,null);
+      if(r.err){toast(r.err=='auth'?'That password was not accepted. Use the password from the device where you first set up sync.':probeMsg(r),7000);return}
+      setSync(user,r.url,tok,0,r.kind=='deleted');const res=await syncNow({pw:v.pw,force:true});
+      if(!res.ok){AUTH.sync.on=false;saveQuiet();render();toast(res.reason,7000);return}
+      saveQuiet();render();toast('Sync is on. Your data was merged with the account. From now on, sign in with the account password on this device too.',8000)})();return true},
+    'Join account',`The username <b>${esc(user)}</b> already exists on that server with a different password. Enter that password to merge this device's data into the account. Afterwards this device uses that password too.`)}
+function syncChangeForm(){const s=AUTH.sync;
+  sheet('Change sync server',[{k:'url',l:'New server URL',t:'url',req:1,ph:'https://new-server.yourdomain.com'},
+    {k:'mode',l:'What should happen to your data?',v:'move',opts:[['move','Move my data to the new server (recommended)'],['del','Use this device\'s data on the new server, delete the old server copy'],['keep','Use this device\'s data on the new server, keep the old server copy']]},
+    {k:'pw',l:'Your password',t:'password',req:1}],
+    v=>{(async()=>{const nu=cleanUrl(v.url);if(!httpOk(nu)){toast('Enter the full address, starting with https://');return}
+      if(nu==s.url){toast('That is the server you already use.');return}
+      if(!await verifyPw(v.pw)){toast('Password is wrong');return}
+      toast('Working…',30000);const old={...s},oldTok=AUTH.tok;
+      if(v.mode=='move'){const r0=await syncNow({pw:v.pw,force:true});if(!r0.ok){toast('Could not get the latest data from the old server ('+r0.reason+'). Nothing was changed.',7000);return}}
+      const tok=await mkTok(s.user,v.pw),pr=await probe(nu,s.user,tok,null,false);
+      if(pr.err){toast(probeMsg(pr),7000);return}
+      setSync(s.user,nu,tok,0,pr.kind=='deleted'||pr.kind=='moved');
+      const r1=await syncNow({pw:v.pw,force:true});
+      if(!r1.ok){AUTH.sync=old;AUTH.tok=oldTok;saveQuiet();render();toast('Could not sync with the new server ('+r1.reason+'). You are still using the old server.',8000);return}
+      let note='';if(v.mode!='keep'){AUTH.pendingOld={url:old.url,user:old.user,tok:oldTok,mode:v.mode,to:nu};if(!await tellOldServer())note=' The old server could not be reached yet; this device will keep trying to update it.'}
+      saveQuiet();render();toast({move:'Moved to the new server. Your other devices will switch automatically.',del:'Now syncing with the new server. The old server copy was deleted and your other devices will stop syncing.',keep:'Now syncing with the new server. The old server copy was kept.'}[v.mode]+note,8000)})();return true},
+    'Change server',`Now syncing with ${esc(s.url)}.<br><b>Move</b>: the latest data from the old server is merged into the new one, the old copy is removed, and your other devices switch to the new server by themselves.<br><b>Delete old copy</b>: this device's data goes to the new server. The old copy is deleted, and your other devices stop syncing (they keep their own data).<br><b>Keep old copy</b>: this device's data goes to the new server. Your other devices keep syncing with the old server.`)}
+async function tellOldServer(){const p=AUTH?.pendingOld;if(!p)return true;
+  try{const c={url:p.url,user:p.user,tok:p.tok,legacy:null};
+    const r=p.mode=='move'?await api('/api/vault/move',{method:'POST',body:JSON.stringify({url:p.to})},c):await api('/api/vault',{method:'DELETE'},c);
+    if(r.status==200||r.status==403||r.status==404){delete AUTH.pendingOld;saveQuiet();return true}}catch(e){}
+  return false}
+function syncOffForm(){const s=AUTH.sync;
+  sheet('Turn off sync',[{k:'mode',l:'The copy on the server',v:'keep',opts:[['keep','Keep it on the server'],['del','Delete it from the server']]}],
+    v=>{(async()=>{if(v.mode=='del'){if(!confirm('Delete your data from '+s.url+'? Your other devices will stop syncing but keep their own copy. The data on this device is kept.'))return;
+        try{const r=await api('/api/vault',{method:'DELETE'});if(r.status!=200)throw authErr()}
+        catch(e){toast(e.code=='offline'?'Could not reach the server, so nothing was deleted. Sync is still on.':'The server refused the request. Sync is still on.',7000);return}}
+      s.on=false;s.dirty=0;clearTimeout(SY.t);SY.status='';saveQuiet();render();
+      toast(v.mode=='del'?'Sync is off and the server copy was deleted. Your other devices will stop syncing.':'Sync is off on this device. The server copy was kept.',7000)})();return true},
+    'Turn off sync',`This device stops syncing with ${esc(s.url)}. The data on this device is always kept.<br><b>Keep</b>: your other devices can carry on syncing with the server.<br><b>Delete</b>: the server copy is removed and your other devices stop syncing too (they keep their own data).`)}
+function legacySyncPrompt(pw){AUTH.syncAsked=1;saveQuiet();
+  sheet('Finish setting up sync',[{k:'url',l:'Server URL',t:'url',v:defUrl(),req:1}],
+    v=>{(async()=>{if(!httpOk(v.url)){toast('Enter the full address, starting with https://');return}
+      toast('Connecting…',20000);const tok=await mkTok(AUTH.user,pw),r=await probe(v.url,AUTH.user,tok,AUTH.legacyH||await sha(pw));
+      if(r.err){toast(probeMsg(r),7000);return}
+      setSync(AUTH.user,r.url,tok,0,r.kind=='deleted');const res=await syncNow({pw,force:true});saveQuiet();render();
+      toast(res.ok?'Sync is on. You will not be asked for the server address again.':res.reason,7000)})();return true},
+    'Turn on sync',`You set up the sync username <b>${esc(AUTH.user)}</b> earlier. This version remembers the server, so you enter it once and sync then runs automatically. Confirm the address, or Cancel to keep your data on this device only (you can turn sync on later in More).`)}
 function parseDoc(t){
   const L=t.split(/\n/).map(x=>x.trim()).filter(Boolean),o={};
   o.email=(t.match(/[\w.+-]+@[\w-]+\.[\w.-]+/)||[])[0];
@@ -641,31 +765,103 @@ function parseDoc(t){
   if(pc){o.state=pc[1].toUpperCase();o.postcode=pc[2];const line=L.find(x=>x.includes(pc[0]));if(line){const c=line.replace(pc[0],'').replace(/[,]/g,'').trim();if(c)o.city=c}}
   o.name=L.find(x=>x.length>2&&!/@|www\.|^\d|invoice|tax|abn/i.test(x));
   o.address=L.find(x=>/^\d+[\w\/ -]*\s+[A-Za-z]/.test(x)&&/\b(st|street|rd|road|ave|avenue|dr|drive|ln|lane|hwy|highway|pde|parade|cres|court|ct|pl|place|way)\b/i.test(x));
-  o.inv=(t.match(/invoice\s*(?:no\.?|number|#)?[:\s]*([A-Z0-9][\w-]{2,})/i)||[])[1];
+  o.inv=(t.match(/\b(?:invoice|inv|receipt|docket|transaction|trans)\s*(?:no\.?|number|#)?\s*[:.]?\s*([A-Z]{0,4}-?\d[\w-]{2,})/i)||[])[1];
   const dm=t.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/);
   if(dm){const y=dm[3].length==2?'20'+dm[3]:dm[3];o.date=`${y}-${dm[2].padStart(2,'0')}-${dm[1].padStart(2,'0')}`}
   return o}
-let _pdfReady=false;
-async function loadPdf(){
-  if(window.pdfMake)return true;
-  if(_pdfReady)return true;
-  _pdfReady=true;
-  await new Promise((res,rej)=>{
-    const s1=document.createElement('script');s1.src='https://cdn.jsdelivr.net/npm/pdfmake@0.1.72/build/pdfmake.min.js';
-    s1.onload=()=>{const s2=document.createElement('script');s2.src='https://cdn.jsdelivr.net/npm/pdfmake@0.1.72/build/vfs_fonts.js';s2.onload=res;s2.onerror=rej;document.head.append(s2)};
-    s1.onerror=rej;document.head.append(s1)
-  });
-  return true
-}
 function scanBtn(){const h=$('#sbody').querySelector('h2'),w=document.createElement('div');
   w.innerHTML=`<button type="button" class="g" id="scbtn" style="width:100%;margin:8px 0">Scan details from a photo</button><input id="scin" type="file" accept="image/*" hidden><div class="mu" id="scst"></div>`;h.after(w);
   $('#scbtn').onclick=()=>$('#scin').click();
   $('#scin').onchange=async e=>{const f=e.target.files[0];if(!f)return;const st$=$('#scst');st$.textContent='Reading the photo. The first scan downloads the reader and needs internet.';
-    try{await loadOcr();const r=await Tesseract.recognize(f,'eng'),o=parseDoc(r.data.text);
+    try{const o=parseDoc(await ocrText(f,m=>{st$.textContent=m}));
       const map={name:'f_name',email:'f_email',website:'f_website',mobile:'f_mobile',phone:'f_phone',taxid:'f_taxid',address:'f_address',city:'f_city',state:'f_state',postcode:'f_postcode',inv:'f_inv',date:'f_date'};let n=0;
       for(const k in map){const el=$('#'+map[k]);if(el&&o[k]&&(!el.value||k=='date')){el.value=o[k];n++}}
       st$.textContent=n?`Filled ${n} field${n>1?'s':''}. Please check them before saving.`:'No details found. Try a clearer, well-lit photo.'}
-    catch(err){st$.textContent='Could not read the photo. Check your internet connection and try again.'}}}
+    catch(err){console.error(err);st$.textContent='Could not read the photo. Try a clearer photo, or type the details.'}}}
+/* ---------- receipt -> stock: scan, check, then add (or cancel / enter by hand) ---------- */
+const num=s=>parseFloat(String(s).replace(/[$\s]/g,'').replace(/,(?=\d{3}\b)/g,'').replace(',','.'));
+function parseReceipt(t){
+  const L=t.split(/\r?\n/).map(x=>x.replace(/[|]/g,' ').replace(/\s+/g,' ').trim()).filter(Boolean),o={lines:[],total:null,gst:null,head:parseDoc(t)};
+  const PRICE=/(-)?\$?\s?(\d{1,6}(?:,\d{3})*[.,]\d{2})\s*(-)?\s*[A-Z*#^]{0,2}$/;
+  const STOP=/\b(sub ?-?total|total|gst|tax|change|cash|eftpos|credit|debit|card|visa|master ?card|amex|balance|rounding|tender(?:ed)?|payment|paid|amount|due|saving|saved|abn|tel|phone|fax|approved|auth|terminal|merchant|account|acct|thank)\b/i;
+  let prev=null;
+  for(const raw of L){const m=raw.match(PRICE);
+    if(!m){prev=/[A-Za-z]{3,}/.test(raw)&&!STOP.test(raw)&&!/^\d{8,}/.test(raw)?raw:null;continue}
+    const amt=num(m[2])*(m[1]||m[3]?-1:1);let rest=raw.slice(0,m.index).trim();
+    if(STOP.test(rest)){if(/\b(gst|tax)\b/i.test(rest)&&!/excl|before/i.test(rest))o.gst=o.gst??Math.abs(amt);
+      else if(/\btotal\b/i.test(rest)&&!/sub/i.test(rest))o.total=Math.max(o.total||0,Math.abs(amt));prev=null;continue}
+    if(amt<0){const last=o.lines[o.lines.length-1];if(last)last.total=rd(last.total+amt);prev=null;continue}
+    let qty=1,q=rest.match(/(\d+(?:[.,]\d+)?)\s*(?:x|@|×|\*)\s*\$?\s?(\d+[.,]\d{2})(?:\s*(?:ea|each))?/i);
+    if(q){qty=num(q[1]);rest=(rest.slice(0,q.index)+' '+rest.slice(q.index+q[0].length)).trim()}
+    else if((q=rest.match(/\bqty:?\s*(\d+(?:[.,]\d+)?)/i))){qty=num(q[1]);rest=rest.replace(q[0],' ').trim()}
+    else if((q=rest.match(/^(\d{1,3})\s+(?=[A-Za-z])/))&&+q[1]>0){qty=+q[1];rest=rest.slice(q[0].length)}
+    rest=rest.replace(/\b\d{6,14}\b/g,' ').replace(/^[\W_]+|[\s$:.@x*-]+$/gi,'').replace(/\s+/g,' ').trim();
+    if(!/[A-Za-z]{2,}/.test(rest)){if(!prev)continue;rest=prev}
+    prev=null;if(!(qty>0))qty=1;o.lines.push({desc:rest,qty,total:rd(amt)})}
+  return o}
+const ntok=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(w=>w.length>1);
+function matchItem(desc){const a=new Set(ntok(desc));if(!a.size)return null;let best=null,bs=0;
+  for(const i of db.items){const b=ntok(i.name);if(!b.length)continue;const hit=b.filter(w=>a.has(w)).length,sc=hit/Math.max(b.length,Math.min(a.size,b.length+1));if(sc>bs){bs=sc;best=i}}
+  return bs>=.6?best:null}
+function matchVendor(name,abn){const n=ntok(name).join(' '),ab=String(abn||'').replace(/\D/g,'');
+  return db.vendors.find(v=>ab&&String(v.taxid||'').replace(/\D/g,'')==ab)||db.vendors.find(v=>{const w=ntok(v.name).join(' ');return n&&w&&(n.includes(w)||w.includes(n))})}
+function scanReceipt(){
+  $('#sbody').innerHTML=`<h2 style="margin-top:0">Scan a receipt</h2><p class="mu">Take a clear, flat, well-lit photo of the whole receipt. You check everything before it is added to stock.</p>
+  <div class="btns"><button id="rcam">Take photo</button><button class="g" id="rpick">Choose image</button></div><div class="mu" id="rst" role="status"></div>
+  <div class="btns"><button class="g" id="rman">Enter manually</button><button class="g" id="rcx">Cancel</button></div>
+  <input id="rfc" type="file" accept="image/*" capture="environment" hidden><input id="rfp" type="file" accept="image/*" hidden>`;
+  $('#sheet').classList.add('open');$('#rcx').onclick=close;$('#rman').onclick=()=>{close();purchForm()};
+  $('#rcam').onclick=()=>$('#rfc').click();$('#rpick').onclick=()=>$('#rfp').click();
+  const go=async e=>{const f=e.target.files[0];if(!f)return;const st=$('#rst');$('#rcam').disabled=$('#rpick').disabled=true;
+    try{const text=await ocrText(f,m=>{if($('#rst'))$('#rst').textContent=m});receiptReview(f,text)}
+    catch(err){console.error(err);st.textContent='Could not read the photo. The first scan needs the add-on to be reachable; then try a clearer photo, or enter it manually.';$('#rcam').disabled=$('#rpick').disabled=false}};
+  $('#rfc').onchange=go;$('#rfp').onchange=go}
+function receiptReview(file,text){
+  const r=parseReceipt(text),h=r.head,vm=matchVendor(h.name,h.taxid),url=URL.createObjectURL(file);
+  const itemOpts=sel=>'<option value="">+ New stock item</option>'+db.items.map(i=>`<option value="${esc(i.id)}" ${sel==i.id?'selected':''}>${esc(i.name)} (${esc(i.unit)})</option>`).join('');
+  const lineHTML=l=>{const it=l.iid?I(l.iid):matchItem(l.desc);return`<div class="card rl"><div class="row"><label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--ink)"><input type="checkbox" class="rin" checked style="width:22px;height:22px">Add this line</label><button type="button" class="rdel d" style="min-height:36px;padding:4px 10px">Remove</button></div>
+    <label>Description</label><input class="rdesc" value="${esc(l.desc)}"><label>Stock item</label><select class="rit">${itemOpts(it?.id)}</select>
+    <div class="row" style="align-items:flex-end"><div style="flex:1"><label>Quantity</label><input class="rqty" type="number" step="any" inputmode="decimal" value="${esc(l.qty)}"></div>
+    <div style="flex:1"><label>Unit</label><input class="runit" value="${esc(it?.unit||l.unit||'pcs')}" ${it?'disabled':''}></div>
+    <div style="flex:1.3"><label>Line total</label><input class="rtot" type="number" step="any" inputmode="decimal" value="${esc(l.total)}"></div></div></div>`};
+  $('#sbody').innerHTML=`<h2 style="margin-top:0">Check the scanned receipt</h2>
+  <div class="mu">Compare each line with the receipt and fix anything that was misread. Untick lines you don't want in stock (for example delivery or bags).</div>
+  <img src="${url}" alt="Receipt photo" style="max-width:100%;max-height:220px;border-radius:8px;margin-top:8px;display:block">
+  <label for="rv">Vendor</label><select id="rv"><option value="__new">+ New vendor</option>${db.vendors.map(v=>`<option value="${esc(v.id)}" ${vm?.id==v.id?'selected':''}>${esc(v.name)}</option>`).join('')}</select>
+  <div id="rvnb"><label for="rvn">New vendor name</label><input id="rvn" value="${esc(h.name||'')}"></div>
+  <div class="row"><div style="flex:1"><label for="rinv">Receipt / invoice no.</label><input id="rinv" value="${esc(h.inv||'')}"></div><div style="flex:1"><label for="rdate">Date</label><input id="rdate" type="date" value="${esc(h.date&&/^\d{4}-\d\d-\d\d$/.test(h.date)?h.date:today())}"></div></div>
+  <div class="row"><div style="flex:2"><label for="rmode">GST</label><select id="rmode"><option value="inc">Prices include GST</option><option value="exc">GST is added on top</option><option value="none">No GST</option></select></div><div style="flex:1"><label for="rrate">Rate %</label><input id="rrate" type="number" step="any" value="${esc(db.set.gst??10)}"></div></div>
+  <h2>Items</h2><div id="rlines">${r.lines.map(lineHTML).join('')||'<p class="mu" id="rnone">No item lines were recognised. Add them below, or try a sharper photo.</p>'}</div>
+  <div class="btns"><button type="button" class="g" id="radd">Add a line</button></div><div class="card" id="rsum"></div>
+  <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="rkeep" checked style="width:22px;height:22px">Keep the receipt photo with the purchase</label>
+  <details style="margin-top:8px"><summary class="mu">Show the scanned text</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(text)}</pre></details>
+  <div class="btns"><button id="rok">Add to inventory</button><button class="g" id="rman">Enter manually</button><button class="g" id="rcx">Cancel</button></div>`;
+  $('#sheet').classList.add('open');$('#sheet>div').scrollTop=0;
+  const vtg=()=>{$('#rvnb').hidden=$('#rv').value!='__new'};$('#rv').onchange=vtg;vtg();
+  const sum=()=>{const t=[...document.querySelectorAll('.rl')].filter(c=>c.querySelector('.rin').checked).reduce((a,c)=>a+(num(c.querySelector('.rtot').value)||0),0),rt=r.total;
+    $('#rsum').innerHTML=`<div class="row"><span>Lines ticked</span><b>${m(t)}</b></div>`+(rt!=null?`<div class="row"><span>Receipt total</span><b>${m(rt)}</b></div>`+(Math.abs(rt-t)>.05?`<div class="mu" style="color:var(--wn)">The lines do not add up to the receipt total. Check for missed or misread lines (unticked lines, such as delivery, are expected to differ).</div>`:''):'')};
+  const wire=c=>{c.querySelector('.rdel').onclick=()=>{c.remove();sum()};c.querySelectorAll('.rin,.rtot').forEach(e=>e.oninput=e.onchange=sum);
+    const s=c.querySelector('.rit'),u=c.querySelector('.runit');s.onchange=()=>{const it=I(s.value);u.disabled=!!it;if(it)u.value=it.unit}};
+  document.querySelectorAll('.rl').forEach(wire);sum();
+  $('#radd').onclick=()=>{$('#rnone')?.remove();const w=document.createElement('div');w.innerHTML=lineHTML({desc:'',qty:1,total:0,unit:'pcs'});const c=w.firstElementChild;$('#rlines').append(c);wire(c);c.querySelector('.rdesc').focus()};
+  $('#rcx').onclick=()=>{URL.revokeObjectURL(url);close()};$('#rman').onclick=()=>{URL.revokeObjectURL(url);close();purchForm()};
+  $('#rok').onclick=async()=>{
+    const rows=[...document.querySelectorAll('.rl')].filter(c=>c.querySelector('.rin').checked).map(c=>({c,desc:c.querySelector('.rdesc').value.trim(),iid:c.querySelector('.rit').value,qty:num(c.querySelector('.rqty').value),unit:c.querySelector('.runit').value.trim()||'pcs',total:num(c.querySelector('.rtot').value)}));
+    if(!rows.length){toast('Tick at least one line, or choose Cancel');return}
+    const bad=rows.find(x=>!x.desc||!(x.qty>0)||!(x.total>=0));if(bad){bad.c.scrollIntoView({block:'center'});toast('Each ticked line needs a description, a quantity above 0 and a total');return}
+    let vid=$('#rv').value;const vname=$('#rvn').value.trim();if(vid=='__new'&&!vname){$('#rvn').focus();toast('Enter the vendor name');return}
+    const date=$('#rdate').value||today(),inv=$('#rinv').value.trim()||('Receipt '+date),mode=$('#rmode').value,rate=num($('#rrate').value)||0;
+    if(vid!='__new'&&db.purchases.some(p=>p.vid==vid&&p.inv==inv)&&!confirm(`A purchase with number ${inv} from this vendor already exists. Add it again?`))return;
+    if(vid=='__new'){vid=uid();db.vendors.push({id:vid,name:vname,phone:h.phone||'',mobile:h.mobile||'',email:h.email||'',website:h.website||'',address:h.address||'',city:h.city||'',state:h.state||'',postcode:h.postcode||'',taxid:h.taxid||''})}
+    const pu={id:uid(),no:nextNo(date,'PUR',db.purchases),vid,inv,date,gstMode:mode,gstRate:rate,notes:'Added from a scanned receipt',lines:[]};
+    for(const x of rows){let it=x.iid&&I(x.iid);if(!it){it={id:uid(),name:x.desc,unit:x.unit,lots:[],min:0};db.items.push(it)}
+      const g=gstCalc(x.total,rate,mode),lid=uid(),ln=uid();
+      it.lots.push({id:lid,date,qty:x.qty,rem:x.qty,uc:g.net/x.qty,vid,inv,pl:ln});
+      pu.lines.push({id:ln,iid:it.id,lid,desc:it.name,unit:it.unit,qty:x.qty,price:x.total,net:g.net,gst:g.gst,total:g.total})}
+    db.purchases.push(pu);
+    if($('#rkeep').checked){try{const b=await shrink(file),id=uid();await blobPut(id,b);db.docs.push({id,kind:'purch',rid:pu.id,no:pu.no,name:'receipt-'+date+'.jpg',type:b.type||'image/jpeg',size:b.size,added:today()})}catch(e){toast('The receipt photo could not be saved, but the items were added.')}}
+    URL.revokeObjectURL(url);save();close();go('purch',pu.id);toast(`Added ${rows.length} line${rows.length>1?'s':''} to stock`)}}
+
 </script>
 <script>
 /* ---------- zip export and import ---------- */
@@ -706,7 +902,7 @@ async function buildZip(includeDocs=true){
   if(includeDocs&&db.docs.length){for(const d of db.docs){const r=await blobGet(d.id).catch(()=>null);if(!r){missing++;continue}
     const path=`documents/${safe(d.no||d.kind)}/${d.id}__${safe(d.name)}`;add(path,new Uint8Array(await r.blob.arrayBuffer()));idx.push([d.no,d.kind,path,d.name,d.added])}}
   add('csv/documents_index.csv',csvS(['Linked to','Kind','File','Original name','Added'],idx));
-  add('README.txt',`Build Ledger export, ${today()}\r\n\r\napp/index.html      the app. Put it in any web folder (for Home Assistant: /config/www/artcost/) and open it.\r\ndata/backup.json    all data. Used when importing.\r\ncsv/                spreadsheets of stock lots, vendors, customers, purchases, invoices, projects, costs and tools.\r\nreports/            every report over all dates.\r\n${includeDocs&&db.docs.length?'documents/          photos and scans, in folders named after the invoice or purchase reference.\r\n':'documents/          not included in this export.\r\n'}\r\nTo restore: open the app on the new server or phone, go to More, tap Import zip or JSON and choose this zip.\r\n${missing?`\r\nNote: ${missing} document(s) were not on this device and are not included.\r\n`:''}`);
+  add('README.txt',`Build Ledger export, ${today()}\r\n\r\napp/index.html      a copy of the app code at the time of export (for reference; install the add-on to run it).\r\ndata/backup.json    all data. Used when importing.\r\ncsv/                spreadsheets of stock lots, vendors, customers, purchases, invoices, projects, costs and tools.\r\nreports/            every report over all dates.\r\n${includeDocs&&db.docs.length?'documents/          photos and scans, in folders named after the invoice or purchase reference.\r\n':'documents/          not included in this export.\r\n'}\r\nTo restore: open the app on the new server or phone, sign in, go to More, tap Import backup and choose this file.\r\n${missing?`\r\nNote: ${missing} document(s) were not on this device and are not included.\r\n`:''}`);
   return{blob:makeZip(F),missing}}
 async function impZip(f){
   try{const z=await readZip(f instanceof ArrayBuffer?f:await f.arrayBuffer()),b=z['data/backup.json'];if(!b)throw new Error('no data');const d=JSON.parse(new TextDecoder().decode(b));if(!d.projects||!d.items)throw new Error('bad');
@@ -716,7 +912,7 @@ async function impZip(f){
 function exportEnc(){
   const hasDocs=db.docs&&db.docs.length>0;
   const fields=[{k:'p1',l:'Export password (at least 10 characters)',t:'password',req:1},{k:'p2',l:'Confirm export password',t:'password',req:1}];
-  if(hasDocs){fields.push({k:'docs',l:'Include photos and documents',v:'1',opts:[['1','Yes'],'0','No']})}
+  if(hasDocs){fields.push({k:'docs',l:'Include photos and documents',v:'1',opts:[['1','Yes'],['0','No']]})}
   sheet('Encrypted export',fields,
     v=>{if(v.p1!==v.p2||!pwOk(v.p1)){toast(v.p1!==v.p2?'Passwords do not match':'Use at least 10 characters');return false}
       const includeDocs=!hasDocs||v.docs!=='0';
@@ -724,7 +920,7 @@ function exportEnc(){
     'Export','Everything, including the app code and documents, is encrypted with this password (AES-256-GCM). You need it to import. It can differ from your login password.')}
 function exportPlain(){
   const hasDocs=db.docs&&db.docs.length>0;
-  const fields=hasDocs?[{k:'docs',l:'Include photos and documents',v:'1',opts:[['1','Yes'],'0','No']}]:[];
+  const fields=hasDocs?[{k:'docs',l:'Include photos and documents',v:'1',opts:[['1','Yes'],['0','No']]}]:[];
   sheet('Plain export (NOT encrypted)',fields,
     v=>{const includeDocs=!hasDocs||v.docs!=='0';
       buildZip(includeDocs).then(({blob,missing})=>{download(blob,`build-ledger-export-${today()}.zip`);toast(missing?`Exported. ${missing} document(s) were missing`:'Export ready')})},
@@ -750,91 +946,109 @@ async function totpAt(sec,counter){const k=await crypto.subtle.importKey('raw',b
 async function checkCode(code){const t=AUTH.totp,now=Math.floor(Date.now()/30000);code=code.replace(/\s/g,'');
   for(const d of[-1,0,1]){const c=now+d;if(c<=(t.last||0))continue;if(await totpAt(t.s,c)===code){t.last=c;return true}}return false}
 async function checkRecovery(code){const h=await sha(code.replace(/[\s-]/g,'').toUpperCase()),i=(AUTH.rec||[]).indexOf(h);if(i<0)return false;AUTH.rec.splice(i,1);return true}
-function lockUI(html){let el=$('#lock');if(!el){el=document.createElement('div');el.id='lock';document.body.append(el)}el.innerHTML=`<main><h1>Build Ledger</h1>${html}</main>`;el.onkeydown=e=>{if(e.key=='Enter'&&e.target.tagName=='INPUT'){e.preventDefault();$('#lf')?.onsubmit?.({preventDefault(){}})}}}
-function startApp(){$('#lock')?.remove();_last=Date.now();go('list')}
-function showSetup(legacy){
-  lockUI(`<p class="mu">Create a password to encrypt your data on this device.${legacy?' Your existing data will be encrypted.':''} Next you will get a recovery key. Keep it safe: it is the only way to reset a forgotten password.</p>
-  <div id="lf"><label for="p1">Password (at least 10 characters)</label><input id="p1" type="password" autocomplete="new-password" required>
-  <label for="p2">Confirm password</label><input id="p2" type="password" autocomplete="new-password" required>
-  <label for="u1">Sync username (same on all your devices)</label><input id="u1" type="text" placeholder="optional — leave blank for local-only">
-  <label for="s1">Server URL for sync (optional)</label><input id="s1" type="url" placeholder="https://your-server:8099"><div class="mu" id="lmsg" role="status"></div>
-  <div class="btns"><button type="button" onclick="$('#lf').onsubmit({preventDefault(){}})">Create encrypted vault</button><button class="g" type="button" onclick="showLoginHelp()">Help</button></div></div>`);
-  $('#lf').onsubmit=async e=>{e.preventDefault();const a=$('#p1').value,msg=$('#lmsg'),u=$('#u1').value.trim(),s=$('#s1').value.trim();
-    if(a!==$('#p2').value){msg.textContent='Passwords do not match.';return}if(!pwOk(a)){msg.textContent='Use at least 10 characters and avoid common passwords.';return}
-    msg.textContent='Encrypting your data…';
-    try{let d=fresh();if(legacy){try{d=JSON.parse(legacy)}catch(_){}}
-      KEY=await newDek();const salt=rnd(16);META={salt,iter:ITER,pw:await wrapDek(await kek(a,salt,ITER),KEY),rs:null};
-      AUTH={totp:null,rec:[],auto:5,user:u||null,authHash:await sha(a),pw:a};db=d;norm();await flush();
-      SYNC_URL=s||null;SYNC_ONLINE=!!s;if(u&&s){enqueueSync({op:'register',ts:Date.now()})}
-      if(!await sqlLoadVault())throw new Error('save');await migrateBlobs();localStorage.removeItem(K);afterAuth()}
-    catch(err){KEY=null;msg.textContent='Something went wrong. Please try again.'}}
+function lockUI(html){let el=$('#lock');if(!el){el=document.createElement('div');el.id='lock';document.body.append(el)}el.innerHTML=`<main><h1>${esc(CFG.appName||'Build Ledger')}</h1>${html}</main>`;el.onkeydown=e=>{if(e.key=='Enter'&&e.target.tagName=='INPUT'&&e.target.type!='checkbox'){e.preventDefault();$('#lf')?.onsubmit?.({preventDefault(){}})}}}
+function upgradeAuth(){if(AUTH.authHash)AUTH.legacyH=AUTH.authHash;delete AUTH.authHash;delete AUTH.pw;AUTH.rec=AUTH.rec||[];AUTH.auto=AUTH.auto||5}
+function startApp(){$('#lock')?.remove();_last=Date.now();go('list');saveQuiet();const pw=LOGIN_PW;
+  if(AUTH.notice)toast(AUTH.notice,7000);
+  if(AUTH.sync?.on)syncNow({pw});
+  else{LOGIN_PW=null;if(AUTH.user&&!AUTH.syncAsked&&pw)legacySyncPrompt(pw)}}
+const submitBtn=l=>`<button type="button" onclick="$('#lf').onsubmit({preventDefault(){}})">${l}</button>`;
+function showSetup(legacy){const def=CFG.serverUrl||(CFG.local?location.origin:'');
+  lockUI(`<p class="mu">Create your account. Your data is encrypted on this device with your password${legacy?', including the data already here':''}. Next you get a recovery key: keep it safe, it is the only way to reset a forgotten password.</p>
+  <div id="lf"><label for="lu">Username</label><input id="lu" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+  <label for="lp1">Password (at least 10 characters)</label><input id="lp1" type="password" autocomplete="new-password" required>
+  <label for="lp2">Confirm password</label><input id="lp2" type="password" autocomplete="new-password" required>
+  <label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin-top:14px"><input id="lsy" type="checkbox" style="width:22px;height:22px;flex:none" ${def?'checked':''}>Sync my data between devices through a server</label>
+  <div id="lsyb"><label for="lurl">Server URL</label><input id="lurl" type="url" value="${esc(def)}" placeholder="https://build-ledger.yourdomain.com" autocapitalize="none">
+  <div class="mu">You enter this only once. Already using Build Ledger on another device? Enter the same username, password and server URL here and your data is restored.</div></div>
+  <div class="mu" id="lmsg" role="status"></div>
+  <div class="btns">${submitBtn('Create account')}<button class="g" type="button" onclick="showLoginHelp()">Help</button></div></div>`);
+  const tg=()=>{$('#lsyb').hidden=!$('#lsy').checked};$('#lsy').onchange=tg;tg();
+  $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value.trim(),a=$('#lp1').value,msg=$('#lmsg'),sync=$('#lsy').checked,url=cleanUrl($('#lurl').value);
+    if(!/^[A-Za-z0-9._@-]{2,64}$/.test(u)){msg.textContent='Choose a username of 2 to 64 letters or numbers (dots, dashes, underscores and @ are allowed).';return}
+    if(a!==$('#lp2').value){msg.textContent='Passwords do not match.';return}if(!pwOk(a)){msg.textContent='Use at least 10 characters and avoid common passwords.';return}
+    if(sync&&!httpOk(url)){msg.textContent='Enter the server address, starting with https://';return}
+    try{let joined=null,reset=false,tok=null,surl=url;
+      if(sync){msg.textContent='Contacting the server…';tok=await mkTok(u,a);const r=await probe(url,u,tok,await sha(a));
+        if(r.err){msg.textContent=probeMsg(r);return}surl=r.url;
+        if(r.kind=='vault'){msg.textContent='Found your data on the server. Restoring…';const m=metaOf(r.v);let dek;
+          try{dek=await unwrapDek(await kek(a,m.salt,m.iter),m.pw.iv,m.pw.wk)}catch(_){msg.textContent='Your data on the server was encrypted with a different password. Use the password from your other device.';return}
+          joined={dek,m,o:JSON.parse(TD.decode(await unaes(dek,unb64(r.v.iv),unb64(r.v.ct),'vault'))),rev:r.rev,mt:r.v.mt}}
+        else reset=r.kind=='deleted'}
+      msg.textContent='Encrypting your data…';
+      if(joined){const oa=joined.o.auth||{};KEY=joined.dek;META=joined.m;db=joined.o.db||fresh();
+        AUTH={totp:oa.totp||null,rec:oa.rec||[],auto:oa.auto||5,email:oa.email,mt:joined.mt||0,syncAsked:1};norm();
+        if(legacy){try{const ld=JSON.parse(legacy);fillU(ld);db=mergeDb(db,ld);norm()}catch(_){}}
+        setSync(u,surl,tok,joined.rev,false);AUTH.sync.dirty=legacy?1:0}
+      else{let d=fresh();if(legacy){try{d=JSON.parse(legacy)}catch(_){}}
+        KEY=await newDek();const salt=rnd(16);META={salt,iter:ITER,pw:await wrapDek(await kek(a,salt,ITER),KEY),rs:null};
+        AUTH={totp:null,rec:[],auto:5,user:u,mt:Date.now(),syncAsked:1};db=d;norm();if(sync)setSync(u,surl,tok,0,reset)}
+      AUTH.user=u;shadowInit();await flush();
+      if(!await vaultLoad())throw new Error('save');await migrateBlobs();localStorage.removeItem(K);LOGIN_PW=a;passed();
+      if(joined)toast(`Restored ${db.projects.length} project${db.projects.length==1?'':'s'} and ${db.items.length} stock item${db.items.length==1?'':'s'} from the server.`,6000);
+      afterAuth()}
+    catch(err){console.error(err);KEY=null;msg.textContent='Something went wrong. Please try again.'}}
 }
-function showLogin(){
-  lockUI(`<p class="mu">Enter your password to unlock.</p><div id="lf"><label for="p1">Password</label><input id="p1" type="password" autocomplete="current-password" required>
-  <label for="s1">Server URL for sync (optional)</label><input id="s1" type="url" placeholder="https://your-server:8099"><div class="mu" id="lmsg" role="status"></div>
-  <div class="btns"><button type="button" onclick="$('#lf').onsubmit({preventDefault(){}})">Unlock</button><button class="g" type="button" onclick="showLoginHelp()">Help</button></div></div>
+function showLogin(){const si=syncInfo();
+  lockUI(`<p class="mu">Sign in to unlock your data.</p><div id="lf"><label for="lu">Username</label><input id="lu" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(si.user||'')}">
+  <label for="lp1">Password</label><input id="lp1" type="password" autocomplete="current-password" required>
+  <div class="card mu" id="lsync" role="note" style="margin-top:14px">${si.on&&si.url?`Server sync is on. Your data syncs automatically with <b style="overflow-wrap:anywhere">${esc(si.url)}</b>. To change this, open More after signing in.`:'Server sync is off. Your data is stored on this device only. You can turn sync on in More after signing in.'}</div>
+  <div class="mu" id="lmsg" role="status"></div>
+  <div class="btns">${submitBtn('Sign in')}<button class="g" type="button" onclick="showLoginHelp()">Help</button></div></div>
   <div class="btns"><button class="g" id="fg">Forgot password?</button></div>`);
   $('#fg').onclick=showForgot;
   $('#lf').onsubmit=async e=>{e.preventDefault();const msg=$('#lmsg'),w=wait();if(w){msg.textContent=`Too many attempts. Wait ${w} seconds.`;return}
-    msg.textContent='Unlocking…';const pw=$('#p1').value,s=$('#s1').value.trim();
-    try{const v=JSON.parse(await sqlLoadVault());let o;
+    msg.textContent='Unlocking…';const u=$('#lu').value.trim(),pw=$('#lp1').value;
+    try{const v=JSON.parse(await vaultLoad());let o;
       if(v.v==2){const old=await deriveKey(pw,unb64(v.salt),v.iter);o=JSON.parse(TD.decode(await unaes(old,unb64(v.iv),unb64(v.ct),'vault')));
         KEY=await newDek();const salt=rnd(16);META={salt,iter:ITER,pw:await wrapDek(await kek(pw,salt,ITER),KEY),rs:null};
-        db=o.db;AUTH=o.auth||{totp:null,rec:[],auto:5,user:null,authHash:await sha(pw),pw};norm();await flush();
+        db=o.db;AUTH=o.auth||{totp:null,rec:[],auto:5,user:null};norm();
         for(const d of db.docs){const r=await tx('readonly',s=>s.get(d.id)).catch(()=>null);if(r&&r.iv)await blobPut(d.id,new Blob([await unaes(old,r.iv,r.ct,d.id)],{type:r.type}))}}
       else{META=metaOf(v);const dek=await unwrapDek(await kek(pw,META.salt,META.iter),META.pw.iv,META.pw.wk);
-        o=JSON.parse(TD.decode(await unaes(dek,unb64(v.iv),unb64(v.ct),'vault')));KEY=dek;db=o.db;AUTH=o.auth||{totp:null,rec:[],auto:5,user:null,authHash:await sha(pw),pw};norm()}
-      SYNC_URL=s||null;SYNC_ONLINE=!!s;
+        o=JSON.parse(TD.decode(await unaes(dek,unb64(v.iv),unb64(v.ct),'vault')));KEY=dek;db=o.db;AUTH=o.auth||{totp:null,rec:[],auto:5,user:null};norm()}
+      const vu=(AUTH.user||'').toLowerCase();if(vu&&u.toLowerCase()!==vu)throw new Error('user');
+      if(!vu&&u)AUTH.user=u;
+      upgradeAuth();shadowInit();await flush();LOGIN_PW=pw;
       if(AUTH.totp?.on)show2fa();else{passed();afterAuth()}}
-    catch(err){KEY=null;META=null;failed();const w2=wait();msg.textContent=w2?`Wrong password. Too many attempts, wait ${w2} seconds.`:'Wrong password.';$('#p1').value=''}}
+    catch(err){KEY=null;META=null;AUTH=null;db=fresh();failed();const w2=wait();msg.textContent=w2?`Wrong username or password. Too many attempts, wait ${w2} seconds.`:'Wrong username or password.';$('#lp1').value=''}}
 }
-function showLoginHelp(){
-  const s=$('#s1').value.trim();
-  const apkUrl=s?`${s.replace(/\/$/,'')}/apk/build-ledger.apk`:'';
-  const apkLabel=s?apkUrl:'Not configured - set Server URL above';
-  lockUI(`<h2 style="margin-top:0">Build Ledger Help</h2>
-  <p class="mu">Build Ledger is an end-to-end encrypted cost tracker for art/woodwork builds. Your data is encrypted on your device and never leaves it unless you configure a sync server.</p>
-  <div class="card"><b>Login Options:</b>
-  <table style="width:100%;font-size:13px;border-collapse:collapse;margin-top:8px">
-  <tr><th style="text-align:left">Password</th><th style="text-align:left">Server URL</th><th style="text-align:left">Result</th></tr>
-  <tr><td>✓ Filled</td><td>✗ Empty</td><td>Local-only mode. Data stays on this device in SQLite. No sync.</td></tr>
-  <tr><td>✓ Filled</td><td>✓ Filled</td><td>Cross-device sync. Encrypted vault syncs to your server via server.py.</td></tr>
-  <tr><td>✗ Empty</td><td>✓ Filled</td><td>Cannot login. Password is required to unlock your encrypted vault.</td></tr>
-  </table></div>
-  <div class="card"><b>Prerequisites:</b>
-  <ul style="font-size:12px;margin-top:4px">
-  <li>Browser with WebCrypto support (Chrome, Firefox, Safari, Edge)</li>
-  <li>HTTPS connection for WebCrypto to work (localhost also works)</li>
-  <li>For cross-device sync: server.py running on a machine with a stable HTTPS address</li>
-  <li>Same username and server URL on all devices you want to sync</li>
-  </ul></div>
-  <div class="card"><b>Mobile App (APK):</b>
-  <ul style="font-size:12px;margin-top:4px">
-  <li>Download the APK from your server: <code id="apk-url">${apkLabel}</code></li>
-  <li>Install on Android to save documents as real files in phone storage</li>
-  <li>The APK wraps this same web app in a Capacitor container</li>
-  </ul>
-  ${s?`<div class="btns" style="margin-top:8px"><a href="${apkUrl}" download><button type="button" class="g" style="width:100%">Download APK for Android</button></a></div>`:''}</div>
+function showLoginHelp(){const back=localStorage.getItem(VK)?showLogin:()=>showSetup(localStorage.getItem(K));
+  const apk=CFG.apk?(CFG.serverUrl||location.origin)+'/apk/build-ledger.apk':'';
+  lockUI(`<h2 style="margin-top:0">Help</h2>
+  <p class="mu">Build Ledger is an encrypted cost tracker for art and woodwork builds. Your data is encrypted on your device before it is stored or sent anywhere. Nobody, including the server, can read it without your password.</p>
+  <div class="card"><b>Signing in</b><ul class="mu" style="margin:6px 0 0;padding-left:18px">
+  <li>You sign in with your username and password.</li>
+  <li>If you turned on server sync when you signed up, the server address is remembered. Sync runs automatically after you sign in.</li>
+  <li>To change or turn off sync, open More after signing in.</li></ul></div>
+  <div class="card"><b>Using more than one device</b><ul class="mu" style="margin:6px 0 0;padding-left:18px">
+  <li>On the new device, choose Create account and enter the same username, password and server URL. Your data is restored from the server.</li>
+  <li>Changes are merged between devices automatically. Photos and documents stay on the device where you added them.</li></ul></div>
+  <div class="card"><b>Where your data is kept</b><ul class="mu" style="margin:6px 0 0;padding-left:18px">
+  <li>In this browser's storage on this device (encrypted), plus a backup copy in the browser's database.</li>
+  <li>Clearing this site's data in the browser removes it, so keep sync on or export a backup from More.</li>
+  <li>Needs a secure address (https, or localhost) because the browser only allows encryption there.</li></ul></div>
+  ${apk?`<div class="card"><b>Android app</b><div class="mu">Download the Android app from your server.</div><div class="btns"><a href="${esc(apk)}" download style="flex:1"><button type="button" class="g" style="width:100%">Download the Android app</button></a></div></div>`:''}
   <div class="btns"><button class="g" id="lh-back">Back</button></div>`);
-  $('#lh-back').onclick=showLogin;
-}
+  $('#lh-back').onclick=back}
 function showForgot(){
-  lockUI(`<p class="mu">Enter your recovery key and choose a new password. Two-factor authentication will be turned off so you can set it up again afterwards.</p>
+  lockUI(`<p class="mu">Enter your recovery key and choose a new password. Two-factor authentication is turned off so you can set it up again afterwards.</p>
   <div id="lf"><label for="rk1">Recovery key</label><input id="rk1" autocomplete="off" autocapitalize="characters" required>
   <div class="btns"><button type="button" class="g" id="rkp">Paste recovery key</button></div>
-  <label for="p1">New password (at least 10 characters)</label><input id="p1" type="password" autocomplete="new-password" required>
-  <label for="p2">Confirm new password</label><input id="p2" type="password" autocomplete="new-password" required>
-  <div class="mu" id="lmsg" role="status"></div><div class="btns"><button type="button" onclick="$('#lf').onsubmit({preventDefault(){}})">Reset password</button><button type="button" class="g" id="bk">Back</button></div></div>`);
+  <label for="lp1">New password (at least 10 characters)</label><input id="lp1" type="password" autocomplete="new-password" required>
+  <label for="lp2">Confirm new password</label><input id="lp2" type="password" autocomplete="new-password" required>
+  <div class="mu" id="lmsg" role="status"></div><div class="btns">${submitBtn('Reset password')}<button type="button" class="g" id="bk">Back</button></div></div>
+  <div class="card"><b>No recovery key?</b><div class="mu">You can erase this device and then sign up again. If you use server sync, your data is restored from the server; otherwise import a backup.</div><div class="btns"><button type="button" class="d" onclick="eraseAll()">Erase this device</button></div></div>`);
   $('#bk').onclick=showLogin;
   $('#rkp').onclick=()=>navigator.clipboard.readText().then(t=>{$('#rk1').value=t.trim()},()=>toast('Could not read the clipboard. Paste into the field instead.'));
   $('#lf').onsubmit=async e=>{e.preventDefault();const msg=$('#lmsg'),w=wait();if(w){msg.textContent=`Too many attempts. Wait ${w} seconds.`;return}
-    const np=$('#p1').value;if(np!==$('#p2').value){msg.textContent='Passwords do not match.';return}if(!pwOk(np)){msg.textContent='Use at least 10 characters and avoid common passwords.';return}
+    const np=$('#lp1').value;if(np!==$('#lp2').value){msg.textContent='Passwords do not match.';return}if(!pwOk(np)){msg.textContent='Use at least 10 characters and avoid common passwords.';return}
     msg.textContent='Checking recovery key…';
-    try{const v=JSON.parse(await sqlLoadVault());if(v.v!=3||!v.rs){msg.textContent='No recovery key was set up on this device. Use erase and restore from backup instead.';return}
+    try{const v=JSON.parse(await vaultLoad());if(v.v!=3||!v.rs){msg.textContent='No recovery key was set up on this device. Erase this device and restore from the server or a backup instead.';return}
       const m=metaOf(v),dek=await unwrapDek(await kek(rkNorm($('#rk1').value),m.rs.salt,m.rs.iter),m.rs.iv,m.rs.wk);
       const o=JSON.parse(TD.decode(await unaes(dek,unb64(v.iv),unb64(v.ct),'vault')));
-      KEY=dek;m.salt=rnd(16);m.iter=ITER;m.pw=await wrapDek(await kek(np,m.salt,ITER),dek);META=m;db=o.db;AUTH=o.auth||{auto:5};AUTH.totp=null;AUTH.rec=[];norm();
-      await flush();passed();startApp();toast('Password reset. Set up two-factor again in More.')}
+      KEY=dek;m.salt=rnd(16);m.iter=ITER;m.pw=await wrapDek(await kek(np,m.salt,ITER),dek);META=m;db=o.db;AUTH=o.auth||{auto:5};AUTH.totp=null;AUTH.rec=[];norm();upgradeAuth();
+      AUTH.mt=Date.now();if(AUTH.sync?.on){const nt=await mkTok(AUTH.sync.user,np);AUTH.rot={old:AUTH.rot?.old||AUTH.tok,new:nt};AUTH.tok=nt;AUTH.sync.dirty=1}
+      shadowInit();await flush();passed();LOGIN_PW=np;startApp();toast('Password reset. Set up two-factor again in More.')}
     catch(err){KEY=null;META=null;failed();const w2=wait();msg.textContent=w2?`That recovery key is not valid. Too many attempts, wait ${w2} seconds.`:'That recovery key is not valid.'}}
 }
 async function mkRecovery(dek){const rk=b32enc(rnd(20)),salt=rnd(16),w=await wrapDek(await kek(rk,salt,100000),dek);return{rk,rs:{salt,iter:100000,iv:w.iv,wk:w.wk}}}
@@ -856,30 +1070,31 @@ function showRecoveryKey(rk,rs,done){
     const url=`mailto:${a}?subject=${encodeURIComponent('Build Ledger recovery key')}&body=${encodeURIComponent(body)}`;
     const l=document.createElement('a');l.href=url;l.target='_blank';l.rel='noopener';document.body.append(l);l.click();l.remove();}
   $('#rkd').onclick=()=>{download(new Blob([`Build Ledger recovery key\r\nCreated ${today()}\r\n\r\n${g}\r\n\r\nAnyone with this key can unlock your data. Keep it safe and separate from your phone.\r\n`],{type:'text/plain'}),'build-ledger-recovery-key.txt');$('#lmsg').textContent='If nothing downloaded, copy the key from the screen instead.'};
-  $('#rkok').onclick=async()=>{if(rkNorm($('#rkv').value)!==rk.slice(-4)){$('#lmsg').textContent='The last 4 characters do not match.';return}META.rs=rs;await flush();done()}}
+  $('#rkok').onclick=async()=>{if(rkNorm($('#rkv').value)!==rk.slice(-4)){$('#lmsg').textContent='The last 4 characters do not match.';return}META.rs=rs;AUTH.mt=Date.now();if(AUTH.sync?.on){AUTH.sync.dirty=1;schedSync(1500)}await flush();done()}}
 function recoveryNew(){sheet('Make a new recovery key',[{k:'pw',l:'Your password',t:'password',req:1}],
   v=>{(async()=>{if(!await verifyPw(v.pw)){toast('Password is wrong');return}const{rk,rs}=await mkRecovery(KEY);showRecoveryKey(rk,rs,()=>{$('#lock')?.remove();render();toast('New recovery key saved')})})();return true},
   'Continue','The old recovery key stops working once you save the new one.')}
 function show2fa(){
   lockUI(`<p class="mu">Enter the 6-digit code from your authenticator app, or a recovery code.</p><div id="lf"><label for="c1">Code</label><input id="c1" autocomplete="one-time-code" inputmode="text" required>
   <div class="mu" id="lmsg" role="status"></div><div class="btns"><button type="button" onclick="$('#lf').onsubmit({preventDefault(){}})">Verify</button><button type="button" class="g" id="bk">Back</button></div></div>`);
-  $('#bk').onclick=()=>{KEY=null;db=fresh();AUTH=null;showLogin()};
+  $('#bk').onclick=()=>{KEY=null;META=null;db=fresh();AUTH=null;LOGIN_PW=null;showLogin()};
   $('#lf').onsubmit=async e=>{e.preventDefault();const msg=$('#lmsg'),w=wait();if(w){msg.textContent=`Too many attempts. Wait ${w} seconds.`;return}
     const c=$('#c1').value.trim();let ok=false;try{ok=/^\d{6}$/.test(c.replace(/\s/g,''))?await checkCode(c):await checkRecovery(c)}catch(err){}
     if(ok){passed();await flush().catch(()=>{});save();afterAuth();if(!AUTH.rec.length)toast('No recovery codes left. Make new ones in More.')}
     else{failed();const w2=wait();msg.textContent=w2?`Wrong code. Too many attempts, wait ${w2} seconds.`:'Wrong code.';$('#c1').value=''}}
 }
-async function lock(){await flush();clearTimeout(_t);KEY=null;META=null;AUTH=null;db=fresh();close();$('#app').innerHTML='';$('#nav').innerHTML='';showLogin()}
+async function lock(){await flush();clearTimeout(_t);clearTimeout(SY.t);KEY=null;META=null;AUTH=null;SHADOW=null;LOGIN_PW=null;SY.status='';SY.asked=false;db=fresh();close();$('#app').innerHTML='';$('#nav').innerHTML='';showLogin()}
 function eraseAll(){if(!confirm('This permanently erases ALL data, documents and the password on this device. Only continue if you have an export to restore from.'))return;
-  if(!confirm('Erase everything now?'))return;localStorage.removeItem(VK);localStorage.removeItem(FK);localStorage.removeItem(K);
-  if(SQL_READY){SQL_DB.run(`DELETE FROM vault`);SQL_DB.run(`DELETE FROM kv`)}
-  try{indexedDB.deleteDatabase('buildledger-docs')}catch(e){}setTimeout(()=>location.reload(),300)}
-async function verifyPw(pw){try{const v=JSON.parse(await sqlLoadVault());await unwrapDek(await kek(pw,unb64(v.salt),v.iter),unb64(v.pw.iv),unb64(v.pw.wk));return true}catch(e){return false}}
+  if(!confirm('Erase everything on this device now?'))return;KEY=null;clearTimeout(_t);for(const k of[VK,FK,K,SK])localStorage.removeItem(k);
+  (async()=>{try{(await idb()).close()}catch(e){}try{indexedDB.deleteDatabase('buildledger-docs')}catch(e){}setTimeout(()=>location.reload(),300)})()}
+async function verifyPw(pw){try{await flush();const v=JSON.parse(await vaultLoad());await unwrapDek(await kek(pw,unb64(v.salt),v.iter),unb64(v.pw.iv),unb64(v.pw.wk));return true}catch(e){return false}}
 function pwForm(){sheet('Change password',[{k:'cur',l:'Current password',t:'password',req:1},{k:'n1',l:'New password (at least 10 characters)',t:'password',req:1},{k:'n2',l:'Confirm new password',t:'password',req:1}],
   v=>{if(v.n1!==v.n2){toast('New passwords do not match');return false}if(!pwOk(v.n1)){toast('Use at least 10 characters');return false}
     (async()=>{await flush();if(!await verifyPw(v.cur)){toast('Current password is wrong');return}
-      META.salt=rnd(16);META.iter=ITER;META.pw=await wrapDek(await kek(v.n1,META.salt,ITER),KEY);await flush();toast('Password changed')})();return true},'Change password','Your recovery key keeps working after a password change.')}
-const loadQr=()=>window.qrcode?Promise.resolve():new Promise((res,rej)=>{const e=document.createElement('script');e.src='https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';e.onload=res;e.onerror=rej;document.head.append(e)});
+      META.salt=rnd(16);META.iter=ITER;META.pw=await wrapDek(await kek(v.n1,META.salt,ITER),KEY);AUTH.mt=Date.now();
+      if(AUTH.sync?.on){const nt=await mkTok(AUTH.sync.user,v.n1);AUTH.rot={old:AUTH.rot?.old||AUTH.tok,new:nt};AUTH.tok=nt;AUTH.sync.dirty=1;schedSync(500)}
+      await flush();toast(AUTH.sync?.on?'Password changed. Your other devices will ask for the new password.':'Password changed')})();return true},'Change password','Your recovery key keeps working after a password change. With sync on, the new password applies to all your devices.')}
+const loadQr=()=>window.qrcode?Promise.resolve():loadScript(new URL('vendor/qrcode/qrcode.js',location.href).href).catch(()=>loadScript('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js','sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k'));
 async function twofaOn(){
   const sec=b32enc(rnd(20)),url=`otpauth://totp/Build%20Ledger:owner?secret=${sec}&issuer=Build%20Ledger`;
   sheet('Turn on two-factor authentication',[{k:'code',l:'6-digit code from your authenticator app',req:1}],
@@ -897,12 +1112,17 @@ function twofaOff(){sheet('Turn off two-factor authentication',[{k:'code',l:'Cur
   v=>{(async()=>{const ok=/^\d{6}$/.test(v.code.replace(/\s/g,''))?await checkCode(v.code):await checkRecovery(v.code);if(!ok){toast('That code did not match');return}AUTH.totp=null;AUTH.rec=[];save();close();render();toast('Two-factor turned off')})();return false},'Turn off')}
 ['pointerdown','keydown','touchstart','scroll'].forEach(e=>addEventListener(e,()=>{_last=Date.now()},{passive:true,capture:true}));
 setInterval(()=>{if(KEY&&AUTH&&Date.now()-_last>(AUTH.auto||5)*60000)lock()},10000);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else if(KEY&&AUTH&&Date.now()-_last>(AUTH.auto||5)*60000)lock()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else if(KEY&&AUTH&&Date.now()-_last>(AUTH.auto||5)*60000)lock();else schedSync(500)});
+addEventListener('online',()=>schedSync(500));
+setInterval(()=>{if(KEY&&AUTH?.sync?.on&&!document.hidden&&!SY.busy)syncNow()},30000);
 addEventListener('pagehide',()=>flush());
 async function boot(){
+  try{const c=new AbortController(),t=setTimeout(()=>c.abort(),3000),r=await fetch('api/config',{cache:'no-store',signal:c.signal});clearTimeout(t);
+    if(r.ok){const j=await r.json();CFG={...CFG,...j,serverUrl:cleanUrl(j.serverUrl),local:true}}}catch(e){}
+  document.title=CFG.appName||'Build Ledger';
   if(!window.crypto?.subtle){lockUI('<p>Encryption needs a secure connection. Open this page through your https address (for example your Nabu Casa or reverse-proxy URL), not plain http.</p>');return}
-  if(localStorage.getItem(VK))showLogin();else showSetup(localStorage.getItem(K))
-  sqlLoadVault().catch(()=>{})
+  try{navigator.storage?.persist?.()}catch(e){}
+  if(await vaultLoad())showLogin();else showSetup(localStorage.getItem(K))
 }
 boot();
 </script></body></html>

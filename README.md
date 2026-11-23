@@ -1,50 +1,75 @@
 # Build Ledger Add-on for Home Assistant
 
-End-to-end encrypted cost tracker for art/woodwork builds. Installs via **Settings → Add-ons** in Home Assistant OS.
+End-to-end encrypted cost tracker for art and woodwork builds: projects, stock (with FIFO lots), tools, vendors, purchases, customer invoices, GST and reports. Data is encrypted in the browser before it is stored or synced. The server only ever holds ciphertext.
 
 ## Installation
 
 1. Add this repository to Home Assistant:
    - Go to **Settings → Add-ons → Add-on Store**
    - Click the **three dots (⋮)** → **Repositories**
-   - Paste: `https://github.com/YOUR_USERNAME/build-ledger-addon`
+   - Paste: `https://github.com/mukeshrvyas/build-ledger-addon`
    - Click **Add**
-2. Install **Build Ledger** from the add-on list
-3. Configure the **Server URL** in the add-on settings (your Cloudflare domain, e.g. `https://build-ledger.yourdomain.com`)
-4. Click **Start**
+2. Install **Build Ledger** from the add-on list.
+3. Optional: set **Server URL** in the add-on configuration to the public address of the add-on (your Cloudflare domain, e.g. `https://build-ledger.yourdomain.com`). It is used as the suggested sync address when someone signs up.
+4. Click **Start**, then open the add-on's address (port 8099, or your Cloudflare domain) in a browser.
+
+Updates: when a new version is published here, Home Assistant shows an update for the add-on. Updating keeps all data: browser data stays in each browser, and server copies stay in `/config/build_ledger/data/`.
 
 ## Configuration
 
 | Option | Description |
 |--------|-------------|
-| Server URL | Your Cloudflare domain/subdomain, e.g. `https://build-ledger.yourdomain.com` |
-| App Name | Display name, default: Build Ledger |
-| APK Enabled | Enable APK download link |
-| APK Path | Path to APK file inside the add-on, default: `/app/www/apk/build-ledger.apk` |
+| Server URL | Public address of this add-on, e.g. `https://build-ledger.yourdomain.com`. Suggested as the sync server on sign-up. Leave empty to suggest the address the page was opened from. |
+| App Name | Name shown in the app and browser tab. Default: Build Ledger |
+| APK Enabled | Offer the Android app download on the Help screen (only if the file exists) |
+| APK Path | Path of the APK inside the add-on, default `/app/www/apk/build-ledger.apk` |
 
-## Uninstall (Clean Removal)
+## Accounts and sync
 
-1. Go to **Settings → Add-ons → Build Ledger**
-2. Click **Uninstall**
-3. When prompted, confirm deletion of all associated data:
-   - App code
-   - Encrypted vaults (`/config/build_ledger/data/`)
-   - Documents and photos (`/config/build_ledger/docs/`)
-   - Add-on configuration
-4. Everything is removed cleanly. No traces remain.
+- **Sign up** with a username and password. Tick "Sync my data between devices" and enter the server URL. This is the only time you enter it.
+- **Sign in** afterwards with just your username and password. The sign-in screen shows (read-only) whether sync is on and which server is used. Sync then runs automatically: after changes, every 30 seconds while the app is open, and when the app comes back to the foreground.
+- **More devices:** sign up on the new device with the same username, password and server URL. Your data is restored from the server. Changes from all devices are merged record by record.
+- **More → Server sync** lets you:
+  - **Change server**: *move* the data (other devices follow automatically), or start the new server from this device and *delete* or *keep* the old server copy.
+  - **Turn off sync**: keep the server copy (other devices can continue) or delete it (other devices stop syncing and keep their own data).
+- Photos and documents are stored on the device where they were added and are not synced.
 
-## Mobile App (APK)
+## Scanning receipts into stock
 
-If you place `build-ledger.apk` in the `www/apk/` folder of this repository, users can download it from:
-https://your-domain.com/apk/build-ledger.apk
+**Stock → Scan receipt** (also in Books → Purchases and in the New purchase form). Take or choose a photo of the receipt. The app reads it on the device and shows every line for you to check: fix descriptions, quantities and totals, untick lines you don't want, pick an existing stock item or create a new one. Then choose **Add to inventory**, **Enter manually** or **Cancel**. The vendor, receipt number, date and GST are filled in from the receipt, and the photo can be kept with the purchase.
 
+## Security
+
+- Data key: random AES-256-GCM key, wrapped with your password (PBKDF2-SHA-256, 600,000 rounds) and with a recovery key.
+- Server sign-in uses a separate token derived from the password (PBKDF2, 600,000 rounds). The server stores only a SHA-256 of that token, never the password or a fast hash of it.
+- Optional two-factor authentication (TOTP) and auto-lock.
+
+## Uninstall
+
+1. Go to **Settings → Add-ons → Build Ledger** and click **Uninstall**. This removes the add-on and its container.
+2. Home Assistant does **not** delete files the add-on wrote to your configuration folder. To remove the synced (encrypted) server copies too, delete the folder `/config/build_ledger/` (for example with the File editor or Samba add-on).
+3. Data stored in each browser stays there until you use **More → Erase this device** or clear the site's data in that browser.
+
+## Mobile app (APK)
+
+Put `build-ledger.apk` in `build_ledger/www/apk/` before building the add-on and leave **APK Enabled** on. The Help screen then offers it at `https://your-domain/apk/build-ledger.apk`.
 
 ## Requirements
 
-- Home Assistant OS
-- Custom add-on repository access
-- Cloudflare domain/subdomain pointing to your Home Assistant IP (or Cloudflare Tunnel)
+- Home Assistant OS or Supervised (amd64, armv7 or aarch64)
+- An https address for the add-on (e.g. Cloudflare Tunnel). Browsers only allow encryption on https or localhost.
+
+## Development
+
+`build_ledger/www/server.py` runs anywhere with Python 3.9+:
+
+```bash
+cd build_ledger/www
+python3 ../fetch_vendor.py .      # optional: local copy of the OCR / QR libraries
+DATA_DIR=/tmp/bl-data PORT=8099 python3 server.py
+# open http://localhost:8099
+```
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
