@@ -187,6 +187,15 @@ When a new version is published on GitHub, Home Assistant shows **Update** on th
 
 Updates never touch users' browser data or the files in `/config/build_ledger/data/`. If a release changes how data is stored, the app migrates it automatically on the user's next sign-in.
 
+### Version history
+
+| Version | Changes |
+|---|---|
+| 1.0.6 | Receipt scanning reads each line separately on shop receipts, tax invoices and dockets (quantity, unit price, item codes, quantity lines, discounts, multi-page); every line can be edited before it is added. Stock items and lots can be edited. Keyword search in Use stock and on the Stock tab. A project can be charged a different total for stock used (e.g. a whole pack) while the stock left keeps its unit cost; stock entries on a project can be edited. |
+| 1.0.5 | User guide and administrator guide, in the repository and in the app (More → Help). |
+| 1.0.4 | Secure sync server (token sign-in), server URL entered once with automatic sync, change server / turn off sync with move/keep/delete, receipt scanning, bundled scanning libraries, many fixes. |
+| 1.0.3 | First published version. |
+
 ---
 
 ## 10. Monitoring and logs
@@ -230,6 +239,7 @@ Status codes you may see:
 | "This username already exists on that server with a different password" | The username was already used on this server. Use the account's password, or choose another username. |
 | Sync status "The server did not accept your sign-in" | The password was changed on another device. The user enters the current password when asked. |
 | Sync status "Offline" | The device can't reach the server. Changes are kept and sent automatically later. |
+| Receipt lines read wrongly | Users can correct every line on the review screen, add unrecognised lines, scan another page, and later edit items and lots in Stock. Flat, well-lit photos of the whole receipt work best. |
 | Receipt scanning fails on first use | The scanning engine could not load. Check the add-on log at install time for `WARNING: could not bundle scanning libraries`; if present, reinstall or update while Home Assistant has internet access. Without the bundled files, the app falls back to downloading the engine from the internet. |
 | App looks empty at a new address | Browser data is kept per address. With sync on, sign up again with the same username, password and server URL to restore. |
 | Add-on won't start | Check the Log tab. Make sure port 8099 isn't used by another add-on, or change the host port under **Network**. |

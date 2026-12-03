@@ -79,14 +79,30 @@ Tap **New project** and enter:
 
 Open the project. The buttons under the total do the following:
 
-- **Use stock**: takes material from your stock. By default the oldest stock is used first, at the price you paid for it (FIFO). You can also pick a specific batch (lot).
+- **Use stock**: takes material from your stock (see below).
 - **Use tool**: charges wear on a tool, e.g. 2 hours of router use. Accessories linked to the tool, such as router bits, are charged automatically.
 - **Add cost**: labour, travel, vehicle, materials not kept in stock, or anything else (quantity × rate).
 - **Invoice**: creates a customer invoice for the project (see section 7).
 
 The project page shows the **total build cost**, the **suggested price** at your margin, the **profit**, and a breakdown by type of cost.
 
-To remove a cost, tap **Delete** next to it. Stock used by that line goes back into stock, and tool hours are given back.
+### Use stock on a project
+
+1. Tap **Use stock**.
+2. **Search stock**: type part of the name. Upper and lower case don't matter, and every word you type must appear in the name. For example, `screw` lists every kind of screw you have ("Bugle Head Screw 8g", "wood screws 4x40", "Screw cups brass"), and `screw 8g` narrows it down. Tap the item you want. Use **Change** to pick a different one.
+3. **Stock lot**: leave **Oldest lot first** (the oldest stock is used first, at the price you paid for it), or pick a specific batch.
+4. **Quantity used**: the app shows the **calculated cost**, e.g. "1 pcs at $1.00 each".
+5. **Charge to this project (total)**: this is filled in with the calculated cost. Change it when this project should carry more of the cost.
+6. Tap **Add to project**.
+
+**Example: a set used for one project.** You bought a set of 4 hinges for $4, so each hinge is $1. This project uses 1 hinge, but the other 3 won't suit anything else you make. Enter **4** in **Charge to this project**. The project is charged $4, and your stock still shows **3 hinges at $1.00 each**. If you later use them on other projects, those projects are charged $1 each.
+
+A stock line charged this way shows "charged (calculated $1.00)" in the project's cost list.
+
+### Change or remove a cost
+
+- Next to a stock line, tap **Edit** to change the **quantity used**, the **stock lot**, the **date** or the **charge to this project**. More quantity takes more from stock; less puts the difference back. **Use the calculated cost** sets the charge back to the normal unit-cost amount.
+- Tap **Delete** to remove a cost. Stock used by that line goes back into stock, and tool hours are given back.
 
 **Delete project** removes the project and its costs, and returns any stock it used.
 
@@ -94,7 +110,7 @@ To remove a cost, tap **Delete** next to it. Stock used by that line goes back i
 
 ## 4. Stock
 
-The **Stock** tab lists every material with the quantity on hand. Items below their low-stock level are highlighted.
+The **Stock** tab lists every material with the quantity on hand. Items below their low-stock level are highlighted. Use the **Search stock** box at the top to find items: it works the same way as in Use stock (any case, every word must match).
 
 ### Add stock by hand
 
@@ -104,9 +120,21 @@ If an item with the same name and unit already exists, you can **add it as a new
 
 ### Batches (lots)
 
-Each purchase of an item is kept as its own batch, with its own date and price. When you use stock on a project, the oldest batch is used first, so project costs match what you really paid.
+Each purchase of an item is kept as its own batch (lot), with its own date and price. When you use stock on a project, the oldest batch is used first, so project costs match what you really paid.
 
-Tap an item to see what is on hand and its batches, add a new batch (**Add as new lot**), or change the **low stock** alert level.
+### View and edit a stock item
+
+Tap an item on the Stock tab. You see what is on hand, its value, every lot, and the projects it was used in.
+
+- **Edit item**: change the **name**, **unit** or **low stock alert** level. Renaming also updates the name on the item's purchase lines.
+- **Add stock (new lot)**: enter the date, quantity bought and total paid (before GST).
+- **Edit lot**: correct a lot's **date**, **quantity bought**, **total paid (before GST)** or **on hand now**.
+  - Changing the total changes the unit cost. Project lines that used this lot are updated to the new cost, except lines where you set the charge yourself.
+  - If the lot came from a purchase, that purchase line is updated as well (GST is worked out again).
+  - The quantity bought can't be less than what projects have already used from the lot.
+  - **On hand now** is for a stocktake, for example after breakage or loss.
+- **Remove lot**: only for a lot that hasn't been used. If it came from a purchase, its purchase line is removed too.
+- **Delete item**: only for an item that has never been purchased or used.
 
 ### Merge two items
 
@@ -118,25 +146,35 @@ If the same material was entered twice under different names, tap **Merge**. Cho
 
 ## 5. Scanning a receipt into stock
 
-Save typing: let the app read your receipt.
+Save typing: let the app read your receipt, docket or invoice and turn each line into stock.
 
 1. Go to **Stock → Scan receipt**. You can also start from **Books → Purchases → Scan receipt**, or from **New purchase → Scan a receipt instead**.
 2. Tap **Take photo** (or **Choose image** for a photo you already have).
-   - Lay the receipt flat in good light and fit the whole receipt in the frame.
+   - Lay the receipt flat in good light and fit the whole receipt in the frame. A slight tilt is fine.
    - The first scan takes a little longer while the text reader loads.
-3. **Check the scanned receipt.** The app shows:
-   - **Vendor**: matched to an existing vendor if it can, otherwise a new vendor with the name from the receipt. The ABN, phone and address are taken from the receipt too.
-   - **Receipt / invoice no.** and **Date**.
-   - **GST**: prices include GST (usual for Australian receipts), GST added on top, or no GST.
-   - **Items**: one card per line, with description, quantity, unit and line total. Each line is matched to an existing stock item where possible, or set to **+ New stock item**.
-4. Fix anything that was misread. Untick lines you don't want in stock, such as delivery or bags. Use **Add a line** for anything that was missed.
+3. **Check the scanned receipt.** Every item line on the receipt becomes its own numbered card. The app understands common layouts:
+   - shop receipts with the price at the end of the line
+   - tax invoices with **Qty, Description, Unit price, Amount** columns
+   - hardware dockets with item codes, **Qty, Price, Total** columns
+   - quantity lines such as "2 @ $3.50" or "0.452 kg @ $12.99/kg", and barcode lines under the description
+   - discount lines (taken off the line above)
+
+   At the top you also get the **Vendor** (matched to an existing vendor, or a new one with the name, ABN, phone and address from the receipt), the **Receipt / invoice no.**, the **Date** and the **GST** setting (prices include GST, GST added on top, or no GST).
+4. **Edit before adding.** Nothing is saved until you tap Add to inventory. On each line you can change:
+   - **Description**
+   - **Stock item**: an existing item, or **+ New stock item**. The app picks a matching item where it can.
+   - **Quantity**, **Unit** and **Line total**. Under each line the app shows the unit cost, e.g. "$12.50 each · $11.37 each before GST (stock cost)".
+   - Untick **Add this line** for anything you don't want in stock (delivery, bags), or tap **Remove**.
+   - **Add a line** for anything that was missed.
+   - **Other lines on the receipt** lists text that had no price or wasn't recognised. Tap **Add as item** to move one into the list and fill in its quantity and total.
+   - **Scan another page** adds the lines from a second photo, for long dockets or multi-page invoices.
 5. Check the summary: **Lines ticked** should equal the **Receipt total**. A warning appears if they don't match.
 6. Choose one of:
-   - **Add to inventory**: creates the purchase and adds every ticked line to stock at its price without GST. Keep **Keep the receipt photo with the purchase** ticked to store the photo with it.
+   - **Add to inventory**: creates the purchase and adds every ticked line to stock at its price without GST. Keep **Keep the receipt photo with the purchase** ticked to store the photo(s) with it.
    - **Enter manually**: opens the normal purchase form instead.
    - **Cancel**: nothing is saved.
 
-Tap **Show the scanned text** to see exactly what was read.
+Tap **Show the scanned text** to see exactly what was read. Anything added can still be corrected later in **Stock** (Edit item / Edit lot).
 
 > Scanning happens on your device. The photo is not sent to any online service.
 
@@ -276,7 +314,8 @@ From then on, changes on any device appear on the others within about 30 seconds
 | Status says **Offline** | Your changes are kept and sent automatically when the connection is back. |
 | "The server did not accept your sign-in" | The password was changed on another device. Enter the current password when asked. |
 | A notice says sync was moved or turned off | Another of your devices moved or deleted the server copy. Your data on this device is safe. Read the notice in **More → Server sync**. |
-| Scanning reads lines wrongly | Retake the photo flat, in good light, with the whole receipt in view. Correct the lines on the review screen, or tap **Enter manually**. |
+| Scanning reads lines wrongly | Retake the photo flat, in good light, with the whole receipt in view. Correct the lines on the review screen, add missed ones from **Other lines on the receipt** or with **Add a line**, or tap **Enter manually**. After adding, fix any item in **Stock → Edit item / Edit lot**. |
+| Entered a stock item or price wrongly | Tap the item on the **Stock** tab and use **Edit item** or **Edit lot**. There's no need to delete and re-add it. |
 | "Encryption needs a secure connection" | Open the app through its https address, not plain http. |
 | A photo says "not on this device" | It was added on another device. Open it there. |
 
@@ -291,5 +330,9 @@ From then on, changes on any device appear on the others within about 30 seconds
 **Can I use the app offline?** Yes, once it is open. Changes sync when you are back online.
 
 **Why is the GST on a purchase not in my stock cost?** You claim GST back, so stock and project costs use prices without GST. The GST is shown in the GST summary report.
+
+**I used one item from a pack, but the rest is no good for other builds. Can the project carry the whole pack?** Yes. In **Use stock**, or with **Edit** on the project line, enter the full pack price in **Charge to this project**. The rest stays in stock at its normal unit price.
+
+**How do I find an item quickly when I have lots of stock?** Type part of its name in **Search stock**, e.g. `screw`.
 
 **How do I move everything to a new phone?** Sign up on the new phone with the same username, password and server URL. Without sync: export an encrypted backup on the old phone and import it on the new one.

@@ -1,6 +1,6 @@
 # Build Ledger — Project Overview
 
-> Current add-on version: **1.0.5** (24 Nov 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
+> Current add-on version: **1.0.6** (3 Dec 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
 
 Build Ledger is an end-to-end encrypted cost tracker for art and woodwork builds, packaged as a **Home Assistant OS add-on**. A small Python server serves a single-page web app and stores one encrypted vault per sync user, so data can sync between devices. All business data is encrypted **in the browser**: the server only ever sees ciphertext.
 
@@ -34,11 +34,11 @@ build-ledger-addon/
 
 Bottom navigation: **Projects · Stock · Tools · Books · Reports · More**
 
-- **Projects**: costs from stock (FIFO lots), tool depreciation (with auto-charged accessories), labour/travel/other; margin and suggested price; invoices.
-- **Stock**: items with lots (each lot keeps its own unit cost), low-stock alerts, duplicate detection, merge.
+- **Projects**: costs from stock (FIFO lots, keyword search, optional charge override that leaves stock unit costs untouched, editable afterwards), tool depreciation (with auto-charged accessories), labour/travel/other; margin and suggested price; invoices.
+- **Stock**: items with lots (each lot keeps its own unit cost), low-stock alerts, duplicate detection, merge, keyword search, **edit item** (name/unit/alert) and **edit lot** (date/qty/total/on hand; updates project entries and the linked purchase line).
 - **Tools**: price ÷ expected lifetime per unit of use, built-in lifetime suggestions.
 - **Books**: vendors, customers, purchases (GST inclusive/exclusive/none; stock cost is ex-GST), customer invoices with GST, paid/unpaid.
-- **Scan receipt → stock** (new in 1.0.4): photo → on-device OCR → review screen (edit, untick, match existing items, vendor / receipt no. / date / GST pre-filled) → **Add to inventory**, **Enter manually** or **Cancel**. The receipt photo can be kept with the purchase.
+- **Scan receipt → stock**: photo → on-device OCR → rows re-joined from text positions (tilt-corrected) → parser for shop receipts, tax-invoice columns, dockets with item codes, quantity/weight lines, discounts and common misreads → review screen (numbered editable lines with unit-cost hints, unrecognised lines addable, extra pages) → **Add to inventory**, **Enter manually** or **Cancel**.
 - **Documents and photos** on any record (encrypted, stored on the device only).
 - **Reports**: sales, GST summary, customer summary/details, purchases, vendor details, project profit, stock by lot/item; CSV export and print.
 - **More**: business settings, **server sync management**, 2FA, recovery key, password change, auto-lock, encrypted/plain export, import, **Help (User guide, Administrator guide)**, erase this device.
@@ -78,6 +78,7 @@ Bottom navigation: **Projects · Stock · Tools · Books · Reports · More**
 ### 3.2 Sync design
 - **Register once.** The server URL is entered at sign-up (or once when turning sync on). It is stored inside the encrypted vault, and as non-secret text `{user, url, on}` for the read-only notice on the sign-in screen. Sign-in needs only username and password.
 - **Automatic.** Sync runs after sign-in, 4 s after a change, every 30 s while open, on returning to the app and when the network comes back.
+- **Stock entries on projects** (`db.uses`): `qty`, allocations per lot `al:[{lid,qty,cost}]`, `cost` (what the project is charged) and, since 1.0.6, `ovr:1` when the charge was set by hand. Lots keep `qty`, `rem` and unit cost `uc`, so an override never changes stock value.
 - **Merge.** Every record carries `_u` (last change time) and deletions are kept in `db._del` for 365 days. Newest change wins per record; a deletion wins over older edits. Pushes use `baseRev`; on conflict the device re-reads, merges and retries.
 - **Joining.** A new device signing up with existing credentials downloads the account vault and uses the same key. A device that already had its own data adopts the account key when it turns sync on; documents saved under its old key stay readable and are re-encrypted in the background.
 - **Password change** rotates the server token (`/api/auth/rotate`). Other devices are asked once for the new password and adopt the new wrapping.
@@ -136,6 +137,7 @@ Missing or malformed token → 401, wrong token → 403. Bodies are limited to 2
 
 Run from a checkout with Python 3, Playwright and Chrome:
 - `test_server.py`: 12 API tests (auth, legacy upgrade, conflicts, tombstones, moves, rotation, limits, concurrency, static files, options).
+- 1.0.6 features (58 checks): real OCR of a docket, supermarket receipt, tilted A4 invoice photo and tax invoice; editing every line field; other lines; second page; stock item/lot edits with cost propagation; search; charge override; editing stock used. Receipt parser: 8 layouts. Upgrade from 1.0.5 with sync on (10 checks).
 - Guides in the app (21 checks): open from More and the sign-in Help screen, all sections and tables render, Contents links work, phone width, offline fallback link.
 - Browser end-to-end: upgrade of a real v1.0.3 profile with no data loss (15 checks), receipt OCR on a clean scan and a phone-style photo (23), regression of all existing features (31), three devices and two servers covering join, merge, password change, move, delete, keep, turn off and offline (42).
 

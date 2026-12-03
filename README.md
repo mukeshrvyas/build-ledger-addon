@@ -38,7 +38,13 @@ Updates: when a new version is published here, Home Assistant shows an update fo
 
 ## Scanning receipts into stock
 
-**Stock → Scan receipt** (also in Books → Purchases and in the New purchase form). Take or choose a photo of the receipt. The app reads it on the device and shows every line for you to check: fix descriptions, quantities and totals, untick lines you don't want, pick an existing stock item or create a new one. Then choose **Add to inventory**, **Enter manually** or **Cancel**. The vendor, receipt number, date and GST are filled in from the receipt, and the photo can be kept with the purchase.
+**Stock → Scan receipt** (also in Books → Purchases and in the New purchase form). Take or choose a photo of the receipt, docket or invoice. The app reads it on the device and puts **each line on its own card**: shop receipts, tax invoices with Qty / Description / Unit price / Amount columns, hardware dockets with item codes, "2 @ $3.50" and per-kg lines, and discounts. Check and edit every line (description, stock item, quantity, unit, total), untick lines you don't want, add unrecognised lines, or scan another page. Then choose **Add to inventory**, **Enter manually** or **Cancel**. The vendor, receipt number, date and GST are filled in from the receipt, and the photos can be kept with the purchase.
+
+## Stock and project costs
+
+- **Edit stock**: tap an item on the Stock tab to edit its name, unit and low-stock level, or a lot's date, quantity, total paid and on-hand count. Project costs and purchase lines follow the change.
+- **Search**: type part of a name (any case) in Use stock or on the Stock tab, e.g. `screw` lists every screw item.
+- **Charge a different total**: when using stock on a project you can charge, say, the whole $4 pack for one item. The 3 left stay in stock at $1 each. Stock lines on a project can be edited later (quantity, lot, charge, date).
 
 ## Security
 

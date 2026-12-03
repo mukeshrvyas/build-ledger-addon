@@ -148,19 +148,6 @@ function projForm(p){
     {k:'status',l:'Status',v:p?.status||'Building',opts:[['Building','Building'],['Finished','Finished'],['Sold','Sold']]}],
     v=>{if(p)Object.assign(p,v);else db.projects.unshift({id:uid(),created:today(),...v});save();render()});
 }
-function useForm(pid){
-  const items=db.items.filter(i=>iq(i)>0);
-  if(!items.length){toast('Add stock items first (Stock tab)');return}
-  const lotOpts=iid=>[['','Oldest lot first (automatic)'],...I(iid).lots.filter(l=>l.rem>0).map(l=>[l.id,`${l.date||'Earlier'} · ${r4(l.rem)} left @ ${m(l.uc)}`])];
-  sheet('Use from stock',[
-    {k:'iid',l:'Stock item',v:items[0].id,opts:items.map(i=>[i.id,`${i.name} (${r4(iq(i))} ${i.unit} left)`])},
-    {k:'lid',l:'Stock lot',v:'',opts:lotOpts(items[0].id)},
-    {k:'qty',l:'Quantity used',t:'number',req:1},{k:'date',l:'Date',t:'date',v:today()}],
-    v=>{const i=I(v.iid);if(!(v.qty>0))return false;const t=take(i,v.qty,v.lid);if(!t){toast('Not enough stock in that lot');return false}
-      db.uses.push({id:uid(),pid,iid:i.id,qty:v.qty,cost:t.cost,al:t.al,date:v.date});save();render()},
-    'Add to project','Stock comes from the oldest lot first unless you pick one. Each lot keeps its own unit cost, and the project is charged that cost.');
-  $('#f_iid').onchange=e=>{$('#f_lid').innerHTML=lotOpts(e.target.value).map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join('')};
-}
 function costForm(pid){
   sheet('Add cost',[
     {k:'cat',l:'Category',v:'Material',opts:['Material','Labour','Travel','Vehicle','Other'].map(x=>[x,x])},
@@ -183,17 +170,116 @@ function itemForm(){
       i.lots.push({id:uid(),date:today(),qty:v.qty,rem:v.qty,uc:v.price/v.qty});save();render()},
     'Save','If you already hold this item, this is stored as a separate lot with its own unit cost.');
 }
-function itemSheet(id){
-  const i=I(id),ls=i.lots.filter(l=>l.rem>0);
-  sheet(i.name,[{k:'qty',l:`New lot quantity (${i.unit})`,t:'number'},{k:'price',l:'Total price paid',t:'number'},{k:'min',l:'Low stock alert when on hand drops below',t:'number',v:i.min??0,ph:'0 = off'}],
-    v=>{if(!(v.qty>0)||!(v.price>=0))return false;i.min=v.min??0;i.lots.push({id:uid(),date:today(),qty:v.qty,rem:v.qty,uc:v.price/v.qty});save();render()},
-    'Add as new lot',`${r4(iq(i))} ${esc(i.unit)} on hand, worth ${m(ival(i))}.${i.min>0?' Low stock if below '+r4(i.min)+' '+esc(i.unit):''}<br>`+(ls.map(l=>`${esc(l.date||'Earlier')}: ${r4(l.rem)} of ${r4(l.qty)} ${esc(i.unit)} @ ${m(l.uc)}${l.inv?' · inv '+esc(l.inv):''}`).join('<br>')||'No stock left.'));
-  i.lots.filter(l=>!l.pl&&l.rem>=l.qty-1e-9).forEach(l=>{const b=document.createElement('button');b.className='g';b.style.cssText='width:100%;margin-top:8px';
-    b.textContent=`Remove unused lot (${r4(l.qty)} @ ${m(l.uc)})`;b.onclick=()=>{i.lots=i.lots.filter(x=>x.id!=l.id);save();close();render()};$('#sbody').append(b)});
-  const b=document.createElement('button');b.className='d';b.textContent='Delete item';b.style.cssText='width:100%;margin-top:8px';
-  b.onclick=()=>{if(db.uses.some(u=>u.iid==id)||db.purchases.some(p=>p.lines.some(l=>l.iid==id))){toast('Item has history; it cannot be deleted');return}db.items=db.items.filter(x=>x.id!=id);save();close();render()};
-  $('#sbody').append(b);
-}
+/* keyword search: every word typed must appear in the name, any case ("screw" finds "Bugle Head Screws 8g") */
+const kwMatch=(name,q)=>{const n=String(name||'').toLowerCase();return String(q||'').toLowerCase().split(/\s+/).filter(Boolean).every(w=>n.includes(w))};
+/* what taking q from the item would cost, without changing stock */
+function peek(i,q,lid){const c={...i,lots:i.lots.map(l=>({...l}))};return take(c,q,lid)}
+const useCalc=u=>(u.al||[]).reduce((a,x)=>a+x.cost,0);
+function useForm(pid){
+  if(!db.items.some(i=>iq(i)>0)){toast('Add stock items first (Stock tab)');return}
+  $('#sbody').innerHTML=`<h2 style="margin-top:0">Use from stock</h2>
+  <label for="us-q">Search stock</label><input id="us-q" type="search" placeholder="Type part of a name, e.g. screw" autocomplete="off" autocapitalize="none">
+  <div id="us-list" style="max-height:40vh;overflow:auto;margin-top:6px"></div>
+  <div id="us-sel" hidden><div class="card"><div class="row"><b id="us-name"></b><button type="button" class="g" id="us-chg-item" style="min-height:36px;padding:4px 10px">Change</button></div><div class="mu" id="us-info"></div></div>
+    <label for="us-lot">Stock lot</label><select id="us-lot"></select>
+    <label for="us-qty">Quantity used</label><input id="us-qty" type="number" step="any" inputmode="decimal">
+    <div class="mu" id="us-calc"></div>
+    <label for="us-cost">Charge to this project (total)</label><input id="us-cost" type="number" step="any" inputmode="decimal">
+    <div class="mu">Normally the calculated cost. To charge more, for example the whole pack when the rest won't be used, enter that total here. The stock you don't use stays in stock at its own unit cost.</div>
+    <label for="us-date">Date</label><input id="us-date" type="date" value="${today()}"></div>
+  <div class="btns"><button id="us-ok" disabled>Add to project</button><button class="g" id="us-cx">Cancel</button></div>`;
+  $('#sheet').classList.add('open');$('#us-cx').onclick=close;
+  let sel=null,costEdited=false;
+  const list=()=>{const q=$('#us-q').value.trim(),its=db.items.filter(i=>iq(i)>0&&kwMatch(i.name,q)).sort((a,b)=>a.name.localeCompare(b.name));
+    $('#us-list').innerHTML=its.map(i=>{const ucs=i.lots.filter(l=>l.rem>0).map(l=>l.uc),lo=Math.min(...ucs),hi=Math.max(...ucs);
+      return`<button type="button" class="g us-it" data-id="${esc(i.id)}" style="width:100%;text-align:left;margin:3px 0;display:block"><b>${esc(i.name)}</b><br><span class="mu">${r4(iq(i))} ${esc(i.unit)} on hand · ${m(lo)}${hi-lo>1e-9?' to '+m(hi):''} each</span></button>`}).join('')
+      ||`<p class="mu">${q?'No stock matches “'+esc(q)+'”. Try fewer letters.':'No stock on hand.'}</p>`;
+    document.querySelectorAll('.us-it').forEach(b=>b.onclick=()=>pick(b.dataset.id))};
+  const calc=()=>{const i=I(sel),q=num($('#us-qty').value),lid=$('#us-lot').value;
+    if(!(q>0)){$('#us-calc').textContent='Enter the quantity used.';$('#us-ok').disabled=true;return}
+    const t=peek(i,q,lid);if(!t){$('#us-calc').textContent=`Not enough stock${lid?' in that lot':''}: ${r4(lid?i.lots.find(l=>l.id==lid).rem:iq(i))} ${i.unit} available.`;$('#us-ok').disabled=true;return}
+    $('#us-calc').textContent=`Calculated cost: ${m(t.cost)} (${r4(q)} ${i.unit} at ${m(t.cost/q)} each${lid?'':', oldest lot first'}).`;
+    if(!costEdited)$('#us-cost').value=rd(t.cost);$('#us-ok').disabled=false};
+  const pick=id=>{const i=I(id);sel=id;costEdited=false;$('#us-sel').hidden=false;$('#us-list').hidden=true;$('#us-q').style.display=$('label[for=us-q]').style.display='none';
+    $('#us-name').textContent=i.name;$('#us-info').textContent=`${r4(iq(i))} ${i.unit} on hand`;
+    $('#us-lot').innerHTML=[['','Oldest lot first (automatic)'],...i.lots.filter(l=>l.rem>0).map(l=>[l.id,`${l.date||'Earlier'} · ${r4(l.rem)} left @ ${m(l.uc)}`])].map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join('');
+    $('#us-qty').value='';$('#us-cost').value='';calc();$('#us-qty').focus()};
+  $('#us-chg-item').onclick=()=>{sel=null;$('#us-sel').hidden=true;$('#us-list').hidden=false;$('#us-q').style.display=$('label[for=us-q]').style.display='';$('#us-ok').disabled=true;$('#us-q').focus()};
+  $('#us-q').oninput=list;$('#us-qty').oninput=calc;$('#us-lot').onchange=calc;$('#us-cost').oninput=()=>{costEdited=$('#us-cost').value!==''};
+  $('#us-ok').onclick=()=>{const i=I(sel),q=num($('#us-qty').value),lid=$('#us-lot').value,ch=num($('#us-cost').value);
+    if(!(q>0))return;if($('#us-cost').value!==''&&!(ch>=0)){toast('Enter a charge of 0 or more');return}
+    const t=take(i,q,lid);if(!t){toast('Not enough stock');return}
+    const u={id:uid(),pid,iid:i.id,qty:q,cost:t.cost,al:t.al,date:$('#us-date').value||today()};
+    if($('#us-cost').value!==''&&!near(ch,t.cost)){u.cost=ch;u.ovr=1}
+    db.uses.push(u);save();close();render();toast(u.ovr?`Added: ${m(u.cost)} charged (calculated ${m(t.cost)}). Stock left keeps its unit cost.`:'Added to project')};
+  list();setTimeout(()=>$('#us-q').focus(),50)}
+/* change an existing project entry that came from stock: quantity, lot, and the amount charged */
+function useEdit(id){const u=db.uses.find(x=>x.id==id),i=u&&I(u.iid);if(!u||!i){toast('That stock item no longer exists');return}
+  const one=(u.al||[]).length==1?u.al[0].lid:'';
+  const avail=lid=>r4((lid?i.lots.filter(l=>l.id==lid):i.lots).reduce((a,l)=>a+l.rem,0)+(u.al||[]).filter(x=>!lid||x.lid==lid).reduce((a,x)=>a+x.qty,0));
+  $('#sbody').innerHTML=`<h2 style="margin-top:0">Edit stock used</h2><div class="card"><b>${esc(i.name)}</b><div class="mu">Used on this project: ${r4(u.qty)} ${esc(i.unit)} · calculated ${m(useCalc(u))}${u.ovr?' · charged '+m(u.cost):''}</div></div>
+    <label for="ue-lot">Stock lot</label><select id="ue-lot">${[['','Oldest lot first (automatic)'],...i.lots.filter(l=>l.rem>0||(u.al||[]).some(x=>x.lid==l.id)).map(l=>[l.id,`${l.date||'Earlier'} @ ${m(l.uc)}`])].map(o=>`<option value="${esc(o[0])}" ${o[0]==one?'selected':''}>${esc(o[1])}</option>`).join('')}</select>
+    <label for="ue-qty">Quantity used</label><input id="ue-qty" type="number" step="any" inputmode="decimal" value="${esc(u.qty)}"><div class="mu" id="ue-calc"></div>
+    <label for="ue-cost">Charge to this project (total)</label><input id="ue-cost" type="number" step="any" inputmode="decimal" value="${esc(rd(u.cost))}">
+    <div class="btns" style="margin-top:6px"><button type="button" class="g" id="ue-reset">Use the calculated cost</button></div>
+    <div class="mu">Changing the quantity puts stock back or takes more. The charge only changes this project's cost; stock left keeps its own unit cost.</div>
+    <label for="ue-date">Date</label><input id="ue-date" type="date" value="${esc(u.date||today())}">
+    <div class="btns"><button id="ue-ok">Save</button><button class="g" id="ue-cx">Cancel</button></div>`;
+  $('#sheet').classList.add('open');$('#ue-cx').onclick=close;
+  let costEdited=!!u.ovr,cur=null;
+  const calc=()=>{const q=num($('#ue-qty').value),lid=$('#ue-lot').value;cur=null;
+    if(!(q>0)){$('#ue-calc').textContent='Enter the quantity used.';return}
+    const c={...i,lots:i.lots.map(l=>({...l}))};(u.al||[]).forEach(a=>{const l=c.lots.find(x=>x.id==a.lid);if(l)l.rem=r4(l.rem+a.qty)});
+    const t=take(c,q,lid);if(!t){$('#ue-calc').textContent=`Not enough stock: ${avail(lid)} ${i.unit} available for this entry.`;return}
+    cur=t;$('#ue-calc').textContent=`Calculated cost: ${m(t.cost)} (${m(t.cost/q)} each).`;if(!costEdited)$('#ue-cost').value=rd(t.cost)};
+  $('#ue-qty').oninput=calc;$('#ue-lot').onchange=calc;$('#ue-cost').oninput=()=>{costEdited=true};
+  $('#ue-reset').onclick=()=>{costEdited=false;calc()};calc();
+  $('#ue-ok').onclick=()=>{const q=num($('#ue-qty').value),lid=$('#ue-lot').value,ch=num($('#ue-cost').value);
+    if(!cur){toast('Check the quantity');return}if(!(ch>=0)){toast('Enter a charge of 0 or more');return}
+    const before=i.lots.map(l=>l.rem);putBack(u);const t=take(i,q,lid);if(!t){i.lots.forEach((l,k)=>l.rem=before[k]);toast('Not enough stock');return}
+    u.qty=q;u.al=t.al;u.date=$('#ue-date').value||u.date;if(costEdited&&!near(ch,t.cost)){u.cost=ch;u.ovr=1}else{u.cost=t.cost;delete u.ovr}
+    save();close();render();toast('Saved')}}
+/* ---------- stock item: details, edit, lots ---------- */
+function itemSheet(id){const i=I(id);if(!i)return;
+  const uses=db.uses.filter(u=>u.iid==id),hist=uses.length||db.purchases.some(p=>p.lines.some(l=>l.iid==id));
+  const lotRow=l=>{const used=r4(l.qty-l.rem),pu=l.pl&&db.purchases.find(p=>p.lines.some(x=>x.id==l.pl));
+    return`<div class="card"><div class="row"><b>${esc(l.date||'Earlier')}</b><b>${r4(l.rem)} of ${r4(l.qty)} ${esc(i.unit)} left</b></div>
+    <div class="mu">${m(l.uc)} each · ${m(l.uc*l.qty)} paid (before GST)${used>0?' · '+used+' used':''}${pu?' · purchase '+esc(pu.no):l.inv?' · inv '+esc(l.inv):''}</div>
+    <div class="btns" style="margin:6px 0 0"><button type="button" class="g" onclick="lotForm('${esc(i.id)}','${esc(l.id)}')">Edit lot</button>${used<=1e-9?`<button type="button" class="d" onclick="lotDel('${esc(i.id)}','${esc(l.id)}')">Remove lot</button>`:''}</div></div>`};
+  $('#sbody').innerHTML=`<div class="row"><h2 style="margin:0">${esc(i.name)}</h2><button type="button" class="g" onclick="itemEditForm('${esc(i.id)}')">Edit item</button></div>
+    <div class="mu">${r4(iq(i))} ${esc(i.unit)} on hand, worth ${m(ival(i))}.${i.min>0?' Low stock alert below '+r4(i.min)+' '+esc(i.unit)+'.':''}</div>
+    <div class="btns"><button type="button" onclick="lotForm('${esc(i.id)}')">Add stock (new lot)</button></div>
+    <h2>Lots</h2>${i.lots.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).map(lotRow).join('')||'<p class="mu">No lots.</p>'}
+    ${uses.length?'<h2>Used in projects</h2>'+uses.map(u=>`<div class="row" style="border-top:1px solid var(--ln);padding:6px 0"><span>${esc(P(u.pid)?.name||'Project')} · ${r4(u.qty)} ${esc(i.unit)}</span><b>${m(u.cost)}</b></div>`).join(''):''}
+    <div class="btns" style="margin-top:20px">${hist?'':`<button type="button" class="d" id="it-del">Delete item</button>`}<button type="button" class="g" id="it-close">Close</button></div>`;
+  $('#sheet').classList.add('open');$('#it-close').onclick=close;
+  if(!hist)$('#it-del').onclick=()=>{if(!confirm(`Delete ${i.name}?`))return;db.items=db.items.filter(x=>x.id!=id);save();close();render()}}
+function itemEditForm(id){const i=I(id);
+  sheet('Edit item',[{k:'name',l:'Name',v:i.name,req:1},{k:'unit',l:'Unit',v:i.unit,req:1,ph:'pcs, ml, g, m, sheet'},{k:'min',l:'Low stock alert when on hand drops below',t:'number',v:i.min??0,ph:'0 = off'}],
+    v=>{const dup=db.items.find(x=>x.id!=id&&x.name.toLowerCase()==v.name.toLowerCase()&&x.unit.toLowerCase()==v.unit.toLowerCase());
+      if(dup&&!confirm(`Another item is already called "${dup.name}" (${dup.unit}). Keep both? (To combine them, use Merge on the Stock tab.)`))return false;
+      i.name=v.name;i.unit=v.unit;i.min=v.min>0?v.min:0;
+      db.purchases.forEach(p=>p.lines.forEach(l=>{if(l.iid==id){l.desc=i.name;l.unit=i.unit}}));
+      save();render();itemSheet(id);return true},'Save','Renaming also updates the name on its purchase lines. Quantities and costs are edited per lot.')}
+/* add or edit one lot; keeps project entries and the linked purchase line consistent */
+function lotForm(iid,lid){const i=I(iid),l=lid&&i.lots.find(x=>x.id==lid),used=l?r4(l.qty-l.rem):0;
+  const pu=l?.pl&&db.purchases.find(p=>p.lines.some(x=>x.id==l.pl)),pl=pu&&pu.lines.find(x=>x.id==l.pl);
+  sheet(l?'Edit lot':'Add stock to '+i.name,[{k:'date',l:'Date',t:'date',v:l?.date||today()},{k:'qty',l:`Quantity bought (${i.unit})`,t:'number',v:l?r4(l.qty):'',req:1},
+    {k:'total',l:'Total paid for this lot, before GST',t:'number',v:l?rd(l.uc*l.qty):'',req:1},...(l?[{k:'rem',l:`On hand now (${i.unit})`,t:'number',v:r4(l.rem)}]:[])],
+    v=>{if(!(v.qty>0)||!(v.total>=0)){toast('Enter a quantity above 0 and a total of 0 or more');return false}
+      if(!l){i.lots.push({id:uid(),date:v.date||today(),qty:v.qty,rem:v.qty,uc:v.total/v.qty});save();render();itemSheet(iid);return true}
+      let rem=Number.isFinite(v.rem)&&!near(v.rem,l.rem)?v.rem:r4(l.rem+(v.qty-l.qty));
+      if(rem<-1e-9){toast(`${used} ${i.unit} of this lot are already used, so the quantity bought can't be less than that.`);return false}
+      if(rem>v.qty+1e-9){toast('On hand cannot be more than the quantity bought');return false}
+      const ucOld=l.uc;l.date=v.date||l.date;l.qty=v.qty;l.rem=r4(Math.max(0,rem));l.uc=v.total/v.qty;let n=0;
+      if(Math.abs(l.uc-ucOld)>1e-12)db.uses.forEach(u=>{let hit=false;(u.al||[]).forEach(a=>{if(a.lid==l.id){a.cost=a.qty*l.uc;hit=true}});if(hit){n++;if(!u.ovr)u.cost=useCalc(u)}});
+      if(pl){const r=pu.gstRate||0,mode=pu.gstMode||'none',net=rd(v.total),g=mode=='none'?0:rd(net*r/100);pl.qty=v.qty;pl.net=net;pl.gst=g;pl.total=rd(net+g);pl.price=mode=='inc'?pl.total:net}
+      save();render();itemSheet(iid);toast('Lot saved'+(n?`. Cost updated on ${n} project entr${n>1?'ies':'y'}`:'')+(pl?'. Purchase '+pu.no+' updated':''));return true},
+    l?'Save lot':'Add lot',l?`${used>0?used+' '+esc(i.unit)+' of this lot have been used on projects. ':''}Changing the total changes the unit cost, and the cost of project entries taken from this lot (except entries with a charge you set yourself).${pl?' The line on purchase '+esc(pu.no)+' is updated too.':''}`:'Enter what you paid for this lot before GST. Each lot keeps its own unit cost.')}
+function lotDel(iid,lid){const i=I(iid),l=i.lots.find(x=>x.id==lid);if(!l||l.rem<l.qty-1e-9){toast('Stock from this lot has been used, so it cannot be removed');return}
+  const pu=l.pl&&db.purchases.find(p=>p.lines.some(x=>x.id==l.pl));
+  if(!confirm(pu?`Remove this lot? Its line on purchase ${pu.no} is removed too.`:'Remove this lot?'))return;
+  i.lots=i.lots.filter(x=>x.id!=lid);if(pu)pu.lines=pu.lines.filter(x=>x.id!=l.pl);save();render();itemSheet(iid)}
 function mergeItems(){
   const withStock=db.items.filter(i=>iq(i)>0);
   if(withStock.length<2){toast('Need at least two items with stock to merge.');return}
@@ -474,12 +560,9 @@ function render(){
       '<div class="mu">'+esc(p.status)+(p.ref?' · '+esc(p.ref):'')+'</div>'+(p.tags||'').split(',').filter(t=>t.trim()).map(t=>'<span class="chip">'+esc(t.trim())+'</span>').join('')+'</div>').join('')
       ||'<p class="mu">No projects yet. Create one to start tracking its build cost.</p>');
   else if(S.v=='proj')projView(a);
-  else if(S.v=='stock')a.innerHTML='<div class="row"><h1>Stock</h1><div class="btns" style="margin:0"><button class="g" onclick="mergeItems()">Merge</button><button class="g" onclick="scanReceipt()">Scan receipt</button><button onclick="itemForm()">New item</button></div></div>'+
-    (db.items.map(i=>{const tq=i.lots.reduce((a,l)=>a+l.qty,0),pc=Math.max(0,Math.min(100,iq(i)/(tq||1)*100)),ls=i.lots.filter(l=>l.rem>0),low=i.min>0&&iq(i)<i.min;
-      return '<div class="card tap'+(low?' low':'')+'" onclick="itemSheet(\''+i.id+'\')"><div class="row"><b>'+esc(i.name)+'</b><span>'+r4(iq(i))+' '+esc(i.unit)+'</span></div>'+
-      (ls.map(l=>'<div class="mu">'+esc(l.date||'Earlier')+' · '+r4(l.rem)+' '+esc(i.unit)+' @ '+m(l.uc)+'</div>').join('')||'<div class="mu">Out of stock</div>')+
-      '<div class="mu">Worth '+m(ival(i))+(low?' · Low stock':'')+'</div><div class="bar"><i style="width:'+pc+'%"></i></div></div>'}).join('')
-      ||'<p class="mu">Add what you buy in bulk (screws, glue, finish). Usage on projects will deduct from here.</p>');
+  else if(S.v=='stock'){a.innerHTML='<div class="row"><h1>Stock</h1><div class="btns" style="margin:0"><button class="g" onclick="mergeItems()">Merge</button><button class="g" onclick="scanReceipt()">Scan receipt</button><button onclick="itemForm()">New item</button></div></div>'+
+    (db.items.length?'<input id="stk-q" type="search" placeholder="Search stock, e.g. screw" autocomplete="off" autocapitalize="none" aria-label="Search stock" style="margin:10px 0 2px">':'')+'<div id="stk-list"></div>';
+    const q=$('#stk-q');if(q){q.value=S.q||'';q.oninput=()=>{S.q=q.value;stockList()}}stockList()}
   else if(S.v=='tools')a.innerHTML='<div class="row"><h1>Tools</h1><button onclick="toolForm()">New tool</button></div>'+
     (db.tools.map(t=>{const pc=Math.min(100,t.used/t.life*100),par=t.parent&&db.tools.find(x=>x.id==t.parent);
       return '<div class="card tap" onclick="toolForm(db.tools.find(x=>x.id==\''+t.id+'\'))"><div class="row"><b>'+esc(t.name)+'</b><span>'+m(t.rate)+' / '+esc(t.unit)+'</span></div>'+
@@ -505,10 +588,16 @@ function render(){
     '<div class="card"><b>Help</b><div class="mu">How to use the app, and how to install and run it on Home Assistant.</div><div class="btns"><button class="g" onclick="go(\'guide\',null,\'user\')">User guide</button><button class="g" onclick="go(\'guide\',null,\'admin\')">Administrator guide</button></div></div>'+
     '<div class="card"><b>Erase this device</b><div class="mu">Removes all data, documents and the password from this browser only. Export a backup first. The copy on your sync server is not touched.</div><div class="btns"><button class="d" onclick="eraseAll()">Erase this device</button></div></div>';
 }
+function stockList(){const q=S.q||'',its=db.items.filter(i=>kwMatch(i.name,q));
+  $('#stk-list').innerHTML=(its.map(i=>{const tq=i.lots.reduce((a,l)=>a+l.qty,0),pc=Math.max(0,Math.min(100,iq(i)/(tq||1)*100)),ls=i.lots.filter(l=>l.rem>0),low=i.min>0&&iq(i)<i.min;
+      return '<div class="card tap'+(low?' low':'')+'" onclick="itemSheet(\''+i.id+'\')"><div class="row"><b>'+esc(i.name)+'</b><span>'+r4(iq(i))+' '+esc(i.unit)+'</span></div>'+
+      (ls.map(l=>'<div class="mu">'+esc(l.date||'Earlier')+' · '+r4(l.rem)+' '+esc(i.unit)+' @ '+m(l.uc)+'</div>').join('')||'<div class="mu">Out of stock</div>')+
+      '<div class="mu">Worth '+m(ival(i))+(low?' · Low stock':'')+'</div><div class="bar"><i style="width:'+pc+'%"></i></div></div>'}).join('')
+      ||(db.items.length?'<p class="mu">No stock matches “'+esc(q)+'”.</p>':'<p class="mu">Add what you buy in bulk (screws, glue, finish). Usage on projects will deduct from here.</p>'))}
 function projView(a){
   const p=P(S.id);if(!p)return go('list');
   const cost=pCost(p.id),price=cost*(1+p.margin/100);
-  const rows=[...db.uses.filter(u=>u.pid==p.id).map(u=>({k:'u',id:u.id,d:u.date,t:(I(u.iid)?.name||'Item')+' × '+r4(u.qty)+' '+(I(u.iid)?.unit||''),s:'From stock',a:u.cost})),
+  const rows=[...db.uses.filter(u=>u.pid==p.id).map(u=>({k:'u',id:u.id,d:u.date,t:(I(u.iid)?.name||'Item')+' × '+r4(u.qty)+' '+(I(u.iid)?.unit||''),s:'From stock'+(u.ovr?' · charged (calculated '+m(useCalc(u))+')':''),a:u.cost})),
     ...db.costs.filter(c=>c.pid==p.id).map(c=>({k:'c',id:c.id,d:c.date,t:c.desc,s:c.cat+' · '+r4(c.qty)+' × '+m(c.rate),a:c.amt}))].sort((x,y)=>y.d.localeCompare(x.d));
   const bycat={};rows.forEach(r=>{const c=r.k=='u'?'From stock':r.s.split(' · ')[0];bycat[c]=(bycat[c]||0)+r.a});
   a.innerHTML='<button class="g" onclick="go(\'list\')">Back</button>'+
@@ -520,7 +609,7 @@ function projView(a){
   '<div class="mu">With '+p.margin+'% margin: <b>'+m(price)+'</b> (profit '+m(price-cost)+')</div>'+
   '<div class="mu">'+Object.entries(bycat).map(([k,v])=>esc(k)+' '+m(v)).join(' · ')+'</div></div>'+
   '<div class="btns"><button onclick="useForm(\''+p.id+'\')">Use stock</button><button onclick="useToolForm(\''+p.id+'\')">Use tool</button><button onclick="costForm(\''+p.id+'\')">Add cost</button><button class="g" onclick="billForm(P(\''+p.id+'\'))">Invoice</button></div>'+
-  '<h2>Costs</h2>'+(rows.map(r=>'<div class="card"><div class="row"><b>'+esc(r.t)+'</b><b>'+m(r.a)+'</b></div><div class="row"><span class="mu">'+esc(r.s)+' · '+esc(r.d)+'</span><button class="d" style="min-height:36px;padding:4px 10px" onclick="delEntry(\''+r.k+'\',\''+r.id+'\')">Delete</button></div></div>').join('')||'<p class="mu">No costs yet. Use stock or add a cost above.</p>')+
+  '<h2>Costs</h2>'+(rows.map(r=>'<div class="card"><div class="row"><b>'+esc(r.t)+'</b><b>'+m(r.a)+'</b></div><div class="row"><span class="mu">'+esc(r.s)+' · '+esc(r.d)+'</span><span style="display:flex;gap:6px">'+(r.k=='u'?'<button class="g" style="min-height:36px;padding:4px 10px" onclick="useEdit(\''+r.id+'\')">Edit</button>':'')+'<button class="d" style="min-height:36px;padding:4px 10px" onclick="delEntry(\''+r.k+'\',\''+r.id+'\')">Delete</button></span></div></div>').join('')||'<p class="mu">No costs yet. Use stock or add a cost above.</p>')+
   (db.bills.filter(b=>b.pid==p.id).length?'<h2>Invoices</h2>'+db.bills.filter(b=>b.pid==p.id).map(b=>'<div class="card tap" onclick="showBill(\''+b.id+'\')"><div class="row"><b>'+esc(b.no)+'</b><b>'+m(b.price)+'</b></div><div class="mu">'+esc(b.date)+' · '+st(b)+' · cost was '+m(b.cost)+'</div></div>').join(''):'')+
   docsHTML('proj',p.id,p.name)+'<div class="btns" style="margin-top:28px"><button class="d" onclick="delProject(\''+p.id+'\')">Delete project</button></div>';docsRefresh('proj',p.id);
 }
@@ -589,7 +678,14 @@ async function prepImage(f){const bm=await createImageBitmap(f),long=Math.max(bm
 async function ocrText(file,status){OCR_STATUS=status||(()=>{});OCR_STATUS('Preparing the photo…');const img=await prepImage(file);
   OCR_STATUS('Loading the text reader (first time only)…');await loadOcr();
   if(!_ocrW)_ocrW=await Tesseract.createWorker('eng',1,{...OCR_OPTS,logger:m=>{if(m.status=='recognizing text')OCR_STATUS('Reading… '+Math.round(m.progress*100)+'%')}});
-  const r=await _ocrW.recognize(img);return r.data.text||''}
+  const r=await _ocrW.recognize(img,{},{text:true,blocks:true});return ocrRows(r.data)||r.data.text||''}
+/* Re-join one printed row that the reader split into separate column blocks (e.g. description on the left,
+   amounts far right). Uses the text lines' positions, corrected for a tilted photo. */
+function ocrRows(d){const L=(d.lines||[]).filter(l=>l.bbox&&l.text&&l.text.trim());if(!L.length)return'';
+  const sl=L.filter(l=>l.baseline?.has_baseline&&l.baseline.x1-l.baseline.x0>60).map(l=>(l.baseline.y1-l.baseline.y0)/(l.baseline.x1-l.baseline.x0)).sort((a,b)=>a-b),k=sl.length?sl[sl.length>>1]:0;
+  const it=L.map(l=>{const b=l.bbox,w=b.x1-b.x0;return{t:l.text.replace(/\s+/g,' ').trim(),x0:b.x0,x1:b.x1,y:(b.y0+b.y1)/2-((b.x0+b.x1)/2)*k,h:Math.max(6,(b.y1-b.y0)-Math.abs(k)*w)}}).sort((a,b)=>a.y-b.y);
+  const rows=[];for(const l of it){const r=rows.find(r=>Math.abs(r.y-l.y)<Math.min(r.h,l.h)*.55&&r.parts.every(p=>l.x1<=p.x0+3||l.x0>=p.x1-3));if(r)r.parts.push(l);else rows.push({y:l.y,h:l.h,parts:[l]})}
+  return rows.sort((a,b)=>a.y-b.y).map(r=>r.parts.sort((a,b)=>a.x0-b.x0).map(p=>p.t).join('  ')).join('\n')}
 /* ---------- local vault storage: localStorage, mirrored to IndexedDB in case the browser clears one ---------- */
 async function vaultSave(json){let lsOk=true;try{localStorage.setItem(VK,json)}catch(e){lsOk=false}
   try{await tx('readwrite',s=>s.put({id:'__vault__',json}))}catch(e){if(!lsOk)throw e}
@@ -828,25 +924,63 @@ function scanBtn(){const h=$('#sbody').querySelector('h2'),w=document.createElem
     catch(err){console.error(err);st$.textContent='Could not read the photo. Try a clearer photo, or type the details.'}}}
 /* ---------- receipt -> stock: scan, check, then add (or cancel / enter by hand) ---------- */
 const num=s=>parseFloat(String(s).replace(/[$\s]/g,'').replace(/,(?=\d{3}\b)/g,'').replace(',','.'));
+const near=(a,b)=>Math.abs(a-b)<=Math.max(.02,Math.abs(b)*.01);
+/* fix common reader mistakes in amounts: S12.50 -> $12.50, 12.5O -> 12.50, $ 12 .50 -> $12.50, 12,50 -> 12.50 */
+function fixRow(s){return s.replace(/[|]/g,' ').replace(/(\d)[oO](?![a-z])/g,'$10').replace(/(\d)[oO](?![a-z])/g,'$10').replace(/(^|\s)[Ss](?=\d+[.,]\d{2}\b)/g,'$1$')
+  .replace(/\$\s+(?=\d)/g,'$').replace(/(\d) ?\. ?(\d{2})(?!\d)/g,'$1.$2').replace(/(\d),(\d{2})(?!\d)/g,'$1.$2').replace(/\s+/g,' ').trim()}
+const MONEY=/^(-)?\$?(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(-)?(?:\/([a-z]+))?[A-Z*#^]{0,2}$/i,isNum=x=>/^\d+(?:\.\d+)?$/.test(x);
+const SYM=/^(x|@|ea|each|\*|t|kg|g|m|lm|l|ml|pk|pcs)$/i,UOM=/^(kg|g|m|lm|l|ml)$/i;
 function parseReceipt(t){
-  const L=t.split(/\r?\n/).map(x=>x.replace(/[|]/g,' ').replace(/\s+/g,' ').trim()).filter(Boolean),o={lines:[],total:null,gst:null,head:parseDoc(t)};
-  const PRICE=/(-)?\$?\s?(\d{1,6}(?:,\d{3})*[.,]\d{2})\s*(-)?\s*[A-Z*#^]{0,2}$/;
-  const STOP=/\b(sub ?-?total|total|gst|tax|change|cash|eftpos|credit|debit|card|visa|master ?card|amex|balance|rounding|tender(?:ed)?|payment|paid|amount|due|saving|saved|abn|tel|phone|fax|approved|auth|terminal|merchant|account|acct|thank)\b/i;
-  let prev=null;
-  for(const raw of L){const m=raw.match(PRICE);
-    if(!m){prev=/[A-Za-z]{3,}/.test(raw)&&!STOP.test(raw)&&!/^\d{8,}/.test(raw)?raw:null;continue}
-    const amt=num(m[2])*(m[1]||m[3]?-1:1);let rest=raw.slice(0,m.index).trim();
-    if(STOP.test(rest)){if(/\b(gst|tax)\b/i.test(rest)&&!/excl|before/i.test(rest))o.gst=o.gst??Math.abs(amt);
-      else if(/\btotal\b/i.test(rest)&&!/sub/i.test(rest))o.total=Math.max(o.total||0,Math.abs(amt));prev=null;continue}
-    if(amt<0){const last=o.lines[o.lines.length-1];if(last)last.total=rd(last.total+amt);prev=null;continue}
-    let qty=1,q=rest.match(/(\d+(?:[.,]\d+)?)\s*(?:x|@|×|\*)\s*\$?\s?(\d+[.,]\d{2})(?:\s*(?:ea|each))?/i);
-    if(q){qty=num(q[1]);rest=(rest.slice(0,q.index)+' '+rest.slice(q.index+q[0].length)).trim()}
-    else if((q=rest.match(/\bqty:?\s*(\d+(?:[.,]\d+)?)/i))){qty=num(q[1]);rest=rest.replace(q[0],' ').trim()}
-    else if((q=rest.match(/^(\d{1,3})\s+(?=[A-Za-z])/))&&+q[1]>0){qty=+q[1];rest=rest.slice(q[0].length)}
-    rest=rest.replace(/\b\d{6,14}\b/g,' ').replace(/^[\W_]+|[\s$:.@x*-]+$/gi,'').replace(/\s+/g,' ').trim();
-    if(!/[A-Za-z]{2,}/.test(rest)){if(!prev)continue;rest=prev}
-    prev=null;if(!(qty>0))qty=1;o.lines.push({desc:rest,qty,total:rd(amt)})}
-  return o}
+  const o={lines:[],other:[],total:null,gst:null,head:parseDoc(t)},rows=t.split(/\r?\n/).map(fixRow).filter(Boolean);
+  const STOP=/\b(sub ?-?total|total|gst|tax|change|cash|eftpos|credit|debit|card|visa|master ?card|amex|balance|rounding|tender(?:ed)?|payment|paid|due|saving|saved|abn|tel|phone|ph|fax|approved|auth|terminal|merchant|account|acct|thank|invoice|receipt|docket|date|time)\b/i;
+  const HEAD=/\b(qty|quantity|description|item|items|price|amount|unit|code|each|total|ext|product)\b/ig;
+  const mv=x=>{const g=x.match(MONEY);return{v:+(g[2].replace(/,/g,'')+'.'+g[3])*(g[1]||g[4]?-1:1),per:g[5]}};
+  let pDesc=null,pStarted=false,pQty=null,qAfter=false,started=false,ended=false;
+  const keepOther=s=>{if(pStarted&&!ended&&!STOP.test(s))o.other.push(s)};
+  for(const raw of rows){const toks=raw.split(' ');
+    if(!/\d/.test(raw)&&(raw.match(HEAD)||[]).length>=2){const lo=raw.toLowerCase(),qi=lo.search(/\b(qty|quantity)\b/),di=lo.search(/\b(description|item|product)\b/);if(qi>=0&&di>=0)qAfter=qi>di;started=true;pDesc=null;continue}
+    let j=toks.length;const cl=[];while(j>0&&(MONEY.test(toks[j-1])||isNum(toks[j-1])||SYM.test(toks[j-1]))){cl.unshift(toks[--j])}
+    const mi=cl.map((x,i)=>MONEY.test(x)?i:-1).filter(i=>i>=0);let prefix=toks.slice(0,j).join(' ');
+    if(!mi.length){ /* text only: a description on its own line, an address, a note… */
+      if(STOP.test(raw)||!/[A-Za-z]{3,}/.test(raw)){pDesc=null;continue}
+      if(pDesc)keepOther(pDesc);pDesc=raw;pStarted=started;continue}
+    const amt=mv(cl[mi[mi.length-1]]).v;
+    if(STOP.test(prefix)&&!/^\s*qty\b/i.test(prefix)){const lp=prefix.toLowerCase();if(pDesc){keepOther(pDesc);pDesc=null}
+      if(/\b(gst|tax)\b/.test(lp)&&/incl|includes|included/.test(lp))o.gst=Math.abs(amt);
+      else if(/\btotal\b/.test(lp)&&!/sub/.test(lp)){o.total=Math.max(o.total||0,Math.abs(amt));ended=true}
+      else if(/\b(gst|tax)\b/.test(lp)&&!/excl|before/.test(lp))o.gst=o.gst??Math.abs(amt);
+      if(pDesc)keepOther(pDesc);pDesc=null;continue}
+    if(ended)continue;
+    /* quantity line without its own total: "2 @ $3.50", "0.452 kg @ $12.99/kg" */
+    const at=cl.findIndex(x=>/^(@|x)$/i.test(x));
+    if(at>=0&&mi.length==1&&mi[0]>at&&!/[A-Za-z]{3,}/.test(prefix.replace(/\bqty:?/i,''))){
+      const q=cl.slice(0,at).filter(isNum).map(Number).pop(),u=mv(cl[mi[0]]),un=(cl.slice(0,at).find(x=>UOM.test(x))||u.per||'').toLowerCase();
+      if(q>0){const last=o.lines[o.lines.length-1];if(last&&!last.qi&&last.qty==1&&near(q*u.v,last.total)){last.qty=q;last.qi=1;if(un)last.unit=un}else pQty={q,u:u.v,un}}
+      continue}
+    started=true;
+    if(amt<0){const last=o.lines[o.lines.length-1];if(last)last.total=rd(last.total+amt);continue}
+    const used=new Set([mi[mi.length-1]]);let unitP=null;if(mi.length>1){unitP=mv(cl[mi[mi.length-2]]).v;used.add(mi[mi.length-2])}
+    let ptoks=prefix?prefix.split(' '):[],qty=null,un='';
+    let pm=prefix.match(/(\d+(?:\.\d+)?)\s*(?:x|@|×)\s*\$?(\d+\.\d{2})(?:\s*(?:ea|each))?/i); /* "2 x $4.50 BREAD" */
+    if(pm&&unitP==null){unitP=+pm[2];if(near(+pm[1]*unitP,amt))qty=+pm[1];ptoks=(prefix.slice(0,pm.index)+' '+prefix.slice(pm.index+pm[0].length)).trim().split(' ').filter(Boolean)}
+    while(ptoks.length&&/^\d{5,}$/.test(ptoks[0]))ptoks.shift(); /* item code / barcode */
+    if(ptoks.length&&/^qty:?$/i.test(ptoks[0])&&isNum(ptoks[1]||'')){qty=qty??+ptoks[1];ptoks.splice(0,2)}
+    const lead=ptoks.length>1&&/^\d{1,3}(?:\.\d{1,3})?$/.test(ptoks[0])&&/[A-Za-z]/.test(ptoks[1])?+ptoks[0]:null;
+    const qi=cl.map((x,i)=>!used.has(i)&&isNum(x)&&!/^\d{5,}$/.test(x)?i:-1).filter(i=>i>=0);
+    cl.forEach((x,i)=>{if(/^\d{5,}$/.test(x))used.add(i)});
+    const fits=q=>unitP!=null&&q>0&&near(q*unitP,amt);let src=null;
+    if(qty==null&&unitP!=null){const k=[...qi].reverse().find(i=>fits(+cl[i]));if(k!=null){qty=+cl[k];src=k}else if(lead!=null&&fits(lead)){qty=lead;src='lead'}
+      else if(unitP>0){const r=amt/unitP;if(Math.round(r)>0&&Math.abs(r-Math.round(r))<.02)qty=Math.round(r)}}
+    if(qty==null&&qAfter&&qi.length){src=qi[qi.length-1];qty=+cl[src]}
+    if(qty==null&&lead!=null){qty=lead;src='lead'}
+    if(qty==null&&pQty&&near(pQty.q*pQty.u,amt)){qty=pQty.q;un=pQty.un}
+    pQty=null;
+    if(src=='lead')ptoks.shift();else if(typeof src=='number')used.add(src);
+    const rest=cl.filter((x,i)=>!used.has(i));let desc=[...ptoks,...(rest.some(x=>!SYM.test(x))?rest:[])].join(' ').replace(/^[\W_]+|[\s$:.@*-]+$/g,'').replace(/\s+/g,' ').trim();
+    if(!/[A-Za-z]{2,}/.test(desc)){if(!pDesc)continue;desc=pDesc;pDesc=null}else if(pDesc){keepOther(pDesc);pDesc=null}
+    o.lines.push({desc,qty:qty>0?qty:1,total:rd(amt),unit:un||undefined})}
+  if(pDesc)keepOther(pDesc);
+  o.lines.forEach(l=>delete l.qi);return o}
 const ntok=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(' ').filter(w=>w.length>1);
 function matchItem(desc){const a=new Set(ntok(desc));if(!a.size)return null;let best=null,bs=0;
   for(const i of db.items){const b=ntok(i.name);if(!b.length)continue;const hit=b.filter(w=>a.has(w)).length,sc=hit/Math.max(b.length,Math.min(a.size,b.length+1));if(sc>bs){bs=sc;best=i}}
@@ -865,36 +999,57 @@ function scanReceipt(){
     catch(err){console.error(err);st.textContent='Could not read the photo. The first scan needs the add-on to be reachable; then try a clearer photo, or enter it manually.';$('#rcam').disabled=$('#rpick').disabled=false}};
   $('#rfc').onchange=go;$('#rfp').onchange=go}
 function receiptReview(file,text){
-  const r=parseReceipt(text),h=r.head,vm=matchVendor(h.name,h.taxid),url=URL.createObjectURL(file);
-  const itemOpts=sel=>'<option value="">+ New stock item</option>'+db.items.map(i=>`<option value="${esc(i.id)}" ${sel==i.id?'selected':''}>${esc(i.name)} (${esc(i.unit)})</option>`).join('');
-  const lineHTML=l=>{const it=l.iid?I(l.iid):matchItem(l.desc);return`<div class="card rl"><div class="row"><label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--ink)"><input type="checkbox" class="rin" checked style="width:22px;height:22px">Add this line</label><button type="button" class="rdel d" style="min-height:36px;padding:4px 10px">Remove</button></div>
+  const r=parseReceipt(text),h=r.head,vm=matchVendor(h.name,h.taxid),files=[file],url=URL.createObjectURL(file),texts=[text];
+  const itemOpts=sel=>'<option value="">+ New stock item</option>'+db.items.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(i=>`<option value="${esc(i.id)}" ${sel==i.id?'selected':''}>${esc(i.name)} (${esc(i.unit)})</option>`).join('');
+  const lineHTML=l=>{const it=l.iid?I(l.iid):matchItem(l.desc);return`<div class="card rl"><div class="row"><label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--ink)"><input type="checkbox" class="rin" checked style="width:22px;height:22px"><b class="rno"></b>&nbsp;Add this line</label><button type="button" class="rdel d" style="min-height:36px;padding:4px 10px">Remove</button></div>
     <label>Description</label><input class="rdesc" value="${esc(l.desc)}"><label>Stock item</label><select class="rit">${itemOpts(it?.id)}</select>
     <div class="row" style="align-items:flex-end"><div style="flex:1"><label>Quantity</label><input class="rqty" type="number" step="any" inputmode="decimal" value="${esc(l.qty)}"></div>
     <div style="flex:1"><label>Unit</label><input class="runit" value="${esc(it?.unit||l.unit||'pcs')}" ${it?'disabled':''}></div>
-    <div style="flex:1.3"><label>Line total</label><input class="rtot" type="number" step="any" inputmode="decimal" value="${esc(l.total)}"></div></div></div>`};
+    <div style="flex:1.3"><label>Line total</label><input class="rtot" type="number" step="any" inputmode="decimal" value="${esc(l.total)}"></div></div><div class="mu rup"></div></div>`};
+  const otherHTML=list=>list.map(t=>`<div class="row ro" style="border-top:1px solid var(--ln);padding:6px 0"><span class="mu" style="overflow-wrap:anywhere">${esc(t)}</span><button type="button" class="g roadd" style="min-height:36px;padding:4px 10px;flex:none">Add as item</button></div>`).join('');
   $('#sbody').innerHTML=`<h2 style="margin-top:0">Check the scanned receipt</h2>
-  <div class="mu">Compare each line with the receipt and fix anything that was misread. Untick lines you don't want in stock (for example delivery or bags).</div>
-  <img src="${url}" alt="Receipt photo" style="max-width:100%;max-height:220px;border-radius:8px;margin-top:8px;display:block">
+  <div class="mu">Every line found on the receipt is listed below. Compare each one with the receipt and change anything you need: description, stock item, quantity, unit or line total. Untick lines you don't want in stock (for example delivery or bags). Nothing is saved until you choose Add to inventory.</div>
+  <div id="rimgs"><img src="${url}" alt="Receipt photo" style="max-width:100%;max-height:220px;border-radius:8px;margin-top:8px;display:block"></div>
   <label for="rv">Vendor</label><select id="rv"><option value="__new">+ New vendor</option>${db.vendors.map(v=>`<option value="${esc(v.id)}" ${vm?.id==v.id?'selected':''}>${esc(v.name)}</option>`).join('')}</select>
   <div id="rvnb"><label for="rvn">New vendor name</label><input id="rvn" value="${esc(h.name||'')}"></div>
   <div class="row"><div style="flex:1"><label for="rinv">Receipt / invoice no.</label><input id="rinv" value="${esc(h.inv||'')}"></div><div style="flex:1"><label for="rdate">Date</label><input id="rdate" type="date" value="${esc(h.date&&/^\d{4}-\d\d-\d\d$/.test(h.date)?h.date:today())}"></div></div>
   <div class="row"><div style="flex:2"><label for="rmode">GST</label><select id="rmode"><option value="inc">Prices include GST</option><option value="exc">GST is added on top</option><option value="none">No GST</option></select></div><div style="flex:1"><label for="rrate">Rate %</label><input id="rrate" type="number" step="any" value="${esc(db.set.gst??10)}"></div></div>
-  <h2>Items</h2><div id="rlines">${r.lines.map(lineHTML).join('')||'<p class="mu" id="rnone">No item lines were recognised. Add them below, or try a sharper photo.</p>'}</div>
-  <div class="btns"><button type="button" class="g" id="radd">Add a line</button></div><div class="card" id="rsum"></div>
+  <h2>Items <span class="mu" id="rcount"></span></h2><div id="rlines">${r.lines.map(lineHTML).join('')}</div><p class="mu" id="rnone" ${r.lines.length?'hidden':''}>No item lines were recognised. Add them with the button below, from the other lines, or try a sharper photo.</p>
+  <div class="btns"><button type="button" class="g" id="radd">Add a line</button><button type="button" class="g" id="rmore">Scan another page</button></div>
+  <div class="card" id="roth" ${r.other.length?'':'hidden'}><b>Other lines on the receipt</b><div class="mu">These had no price, or were not recognised as items. Tap Add as item to put one in the list above and fill in its details.</div><div id="rolist">${otherHTML(r.other)}</div></div>
+  <div class="card" id="rsum"></div>
   <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="rkeep" checked style="width:22px;height:22px">Keep the receipt photo with the purchase</label>
-  <details style="margin-top:8px"><summary class="mu">Show the scanned text</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(text)}</pre></details>
-  <div class="btns"><button id="rok">Add to inventory</button><button class="g" id="rman">Enter manually</button><button class="g" id="rcx">Cancel</button></div>`;
+  <details style="margin-top:8px"><summary class="mu">Show the scanned text</summary><pre id="rtext" style="white-space:pre-wrap;font-size:12px">${esc(text)}</pre></details>
+  <div class="mu" id="rst" role="status"></div>
+  <div class="btns"><button id="rok">Add to inventory</button><button class="g" id="rman">Enter manually</button><button class="g" id="rcx">Cancel</button></div>
+  <input id="rfm" type="file" accept="image/*" hidden>`;
   $('#sheet').classList.add('open');$('#sheet>div').scrollTop=0;
+  let rtotal=r.total;
   const vtg=()=>{$('#rvnb').hidden=$('#rv').value!='__new'};$('#rv').onchange=vtg;vtg();
-  const sum=()=>{const t=[...document.querySelectorAll('.rl')].filter(c=>c.querySelector('.rin').checked).reduce((a,c)=>a+(num(c.querySelector('.rtot').value)||0),0),rt=r.total;
-    $('#rsum').innerHTML=`<div class="row"><span>Lines ticked</span><b>${m(t)}</b></div>`+(rt!=null?`<div class="row"><span>Receipt total</span><b>${m(rt)}</b></div>`+(Math.abs(rt-t)>.05?`<div class="mu" style="color:var(--wn)">The lines do not add up to the receipt total. Check for missed or misread lines (unticked lines, such as delivery, are expected to differ).</div>`:''):'')};
-  const wire=c=>{c.querySelector('.rdel').onclick=()=>{c.remove();sum()};c.querySelectorAll('.rin,.rtot').forEach(e=>e.oninput=e.onchange=sum);
+  const cards=()=>[...document.querySelectorAll('.rl')];
+  const upd=()=>{const mode=$('#rmode').value,rate=num($('#rrate').value)||0,cs=cards();let t=0;
+    cs.forEach((c,i)=>{c.querySelector('.rno').textContent=(i+1)+'.';const q=num(c.querySelector('.rqty').value),tot=num(c.querySelector('.rtot').value),on=c.querySelector('.rin').checked;
+      c.style.opacity=on?1:.55;if(on)t+=tot||0;
+      const g=gstCalc(tot||0,rate,mode);c.querySelector('.rup').textContent=q>0&&tot>=0?`${m(tot/q)} each`+(g.net!=tot?` · ${m(g.net/q)} each before GST (stock cost)`:' (stock cost)'):'Enter a quantity and the line total'});
+    $('#rcount').textContent=cs.length?`(${cs.filter(c=>c.querySelector('.rin').checked).length} of ${cs.length} ticked)`:'';$('#rnone').hidden=!!cs.length;
+    $('#rsum').innerHTML=`<div class="row"><span>Lines ticked</span><b>${m(t)}</b></div>`+(rtotal!=null?`<div class="row"><span>Receipt total</span><b>${m(rtotal)}</b></div>`+(Math.abs(rtotal-t)>.05?`<div class="mu" style="color:var(--wn)">The lines do not add up to the receipt total. Check for missed or misread lines (unticked lines, such as delivery, are expected to differ).</div>`:''):'')};
+  const wire=c=>{c.querySelector('.rdel').onclick=()=>{c.remove();upd()};c.querySelectorAll('input').forEach(e=>e.addEventListener('input',upd));c.querySelector('.rin').onchange=upd;
     const s=c.querySelector('.rit'),u=c.querySelector('.runit');s.onchange=()=>{const it=I(s.value);u.disabled=!!it;if(it)u.value=it.unit}};
-  document.querySelectorAll('.rl').forEach(wire);sum();
-  $('#radd').onclick=()=>{$('#rnone')?.remove();const w=document.createElement('div');w.innerHTML=lineHTML({desc:'',qty:1,total:0,unit:'pcs'});const c=w.firstElementChild;$('#rlines').append(c);wire(c);c.querySelector('.rdesc').focus()};
-  $('#rcx').onclick=()=>{URL.revokeObjectURL(url);close()};$('#rman').onclick=()=>{URL.revokeObjectURL(url);close();purchForm()};
+  const addLine=l=>{const w=document.createElement('div');w.innerHTML=lineHTML(l);const c=w.firstElementChild;$('#rlines').append(c);wire(c);upd();return c};
+  const wireOther=()=>document.querySelectorAll('.ro').forEach(row=>{row.querySelector('.roadd').onclick=()=>{const c=addLine({desc:row.querySelector('span').textContent,qty:1,total:0});row.remove();if(!document.querySelector('.ro'))$('#roth').hidden=true;c.scrollIntoView({block:'center'});c.querySelector('.rtot').focus()}});
+  cards().forEach(wire);wireOther();$('#rmode').onchange=upd;$('#rrate').oninput=upd;upd();
+  $('#radd').onclick=()=>{const c=addLine({desc:'',qty:1,total:0,unit:'pcs'});c.querySelector('.rdesc').focus()};
+  $('#rmore').onclick=()=>$('#rfm').click();
+  $('#rfm').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';const st=$('#rst');$('#rmore').disabled=true;
+    try{const t2=await ocrText(f,x=>{st.textContent=x}),r2=parseReceipt(t2);files.push(f);texts.push(t2);
+      r2.lines.forEach(addLine);if(r2.other.length){$('#rolist').insertAdjacentHTML('beforeend',otherHTML(r2.other));$('#roth').hidden=false;wireOther()}
+      if(r2.total!=null)rtotal=r2.total;const im=document.createElement('img');im.src=URL.createObjectURL(f);im.alt='Receipt photo, page '+files.length;im.style.cssText='max-width:100%;max-height:220px;border-radius:8px;margin-top:8px;display:block';$('#rimgs').append(im);
+      $('#rtext').textContent=texts.join('\n\n----- next page -----\n\n');upd();st.textContent=`Page ${files.length}: ${r2.lines.length} more line${r2.lines.length==1?'':'s'} added.`}
+    catch(err){console.error(err);st.textContent='Could not read that photo. Try a clearer photo.'}$('#rmore').disabled=false};
+  const done=()=>document.querySelectorAll('#rimgs img').forEach(i=>URL.revokeObjectURL(i.src));
+  $('#rcx').onclick=()=>{done();close()};$('#rman').onclick=()=>{done();close();purchForm()};
   $('#rok').onclick=async()=>{
-    const rows=[...document.querySelectorAll('.rl')].filter(c=>c.querySelector('.rin').checked).map(c=>({c,desc:c.querySelector('.rdesc').value.trim(),iid:c.querySelector('.rit').value,qty:num(c.querySelector('.rqty').value),unit:c.querySelector('.runit').value.trim()||'pcs',total:num(c.querySelector('.rtot').value)}));
+    const rows=cards().filter(c=>c.querySelector('.rin').checked).map(c=>({c,desc:c.querySelector('.rdesc').value.trim(),iid:c.querySelector('.rit').value,qty:num(c.querySelector('.rqty').value),unit:c.querySelector('.runit').value.trim()||'pcs',total:num(c.querySelector('.rtot').value)}));
     if(!rows.length){toast('Tick at least one line, or choose Cancel');return}
     const bad=rows.find(x=>!x.desc||!(x.qty>0)||!(x.total>=0));if(bad){bad.c.scrollIntoView({block:'center'});toast('Each ticked line needs a description, a quantity above 0 and a total');return}
     let vid=$('#rv').value;const vname=$('#rvn').value.trim();if(vid=='__new'&&!vname){$('#rvn').focus();toast('Enter the vendor name');return}
@@ -906,9 +1061,10 @@ function receiptReview(file,text){
       const g=gstCalc(x.total,rate,mode),lid=uid(),ln=uid();
       it.lots.push({id:lid,date,qty:x.qty,rem:x.qty,uc:g.net/x.qty,vid,inv,pl:ln});
       pu.lines.push({id:ln,iid:it.id,lid,desc:it.name,unit:it.unit,qty:x.qty,price:x.total,net:g.net,gst:g.gst,total:g.total})}
-    db.purchases.push(pu);
-    if($('#rkeep').checked){try{const b=await shrink(file),id=uid();await blobPut(id,b);db.docs.push({id,kind:'purch',rid:pu.id,no:pu.no,name:'receipt-'+date+'.jpg',type:b.type||'image/jpeg',size:b.size,added:today()})}catch(e){toast('The receipt photo could not be saved, but the items were added.')}}
-    URL.revokeObjectURL(url);save();close();go('purch',pu.id);toast(`Added ${rows.length} line${rows.length>1?'s':''} to stock`)}}
+    db.purchases.push(pu);let kept=0;
+    if($('#rkeep').checked)for(const [n,f] of files.entries()){try{const b=await shrink(f),id=uid();await blobPut(id,b);db.docs.push({id,kind:'purch',rid:pu.id,no:pu.no,name:'receipt-'+date+(files.length>1?'-p'+(n+1):'')+'.jpg',type:b.type||'image/jpeg',size:b.size,added:today()});kept++}catch(e){}}
+    if($('#rkeep').checked&&kept<files.length)toast('A receipt photo could not be saved, but the items were added.');
+    done();save();close();go('purch',pu.id);toast(`Added ${rows.length} line${rows.length>1?'s':''} to stock`)}}
 
 </script>
 <script>
