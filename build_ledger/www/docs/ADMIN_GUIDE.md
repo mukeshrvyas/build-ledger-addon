@@ -189,8 +189,11 @@ Updates never touch users' browser data or the files in `/config/build_ledger/da
 
 ### Version history
 
+The full list of changes is in `build_ledger/CHANGELOG.md`. Home Assistant shows it in the update dialog.
+
 | Version | Changes |
 |---|---|
+| 1.0.7 | Changelog shown in Home Assistant when updating. |
 | 1.0.6 | Receipt scanning reads each line separately on shop receipts, tax invoices and dockets (quantity, unit price, item codes, quantity lines, discounts, multi-page); every line can be edited before it is added. Stock items and lots can be edited. Keyword search in Use stock and on the Stock tab. A project can be charged a different total for stock used (e.g. a whole pack) while the stock left keeps its unit cost; stock entries on a project can be edited. |
 | 1.0.5 | User guide and administrator guide, in the repository and in the app (More → Help). |
 | 1.0.4 | Secure sync server (token sign-in), server URL entered once with automatic sync, change server / turn off sync with move/keep/delete, receipt scanning, bundled scanning libraries, many fixes. |
@@ -286,6 +289,7 @@ If you have an Android wrapper app (`build-ledger.apk`):
 | `build_ledger/Dockerfile` | Image build |
 | `build_ledger/fetch_vendor.py` | Downloads and verifies the scanning and QR libraries |
 | `build_ledger/run.sh` | Start-up script |
+| `build_ledger/CHANGELOG.md` | Changes in each version, shown by Home Assistant when updating |
 | `build_ledger/www/server.py` | Web and sync server |
 | `build_ledger/www/index.html` | The app |
 | `build_ledger/www/docs/` | This guide and the user guide (also shown in the app under More → Help) |

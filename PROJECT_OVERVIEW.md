@@ -1,6 +1,6 @@
 # Build Ledger — Project Overview
 
-> Current add-on version: **1.0.6** (3 Dec 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
+> Current add-on version: **1.0.7** (3 Dec 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
 
 Build Ledger is an end-to-end encrypted cost tracker for art and woodwork builds, packaged as a **Home Assistant OS add-on**. A small Python server serves a single-page web app and stores one encrypted vault per sync user, so data can sync between devices. All business data is encrypted **in the browser**: the server only ever sees ciphertext.
 
@@ -16,6 +16,7 @@ build-ledger-addon/
 ├── LICENSE                   MIT
 ├── repository.yaml           HA add-on repository manifest
 └── build_ledger/
+    ├── CHANGELOG.md          Changes per version (newest first); shown by HA in the update dialog
     ├── config.yaml           HA add-on manifest (version, arch, port 8099, options)
     ├── Dockerfile            python:3.11-slim; bundles OCR/QR libraries at build time
     ├── fetch_vendor.py       Downloads + checksum-verifies Tesseract.js, core, eng data, qrcode-generator
@@ -143,7 +144,13 @@ Run from a checkout with Python 3, Playwright and Chrome:
 
 ---
 
-## 6. Ideas for later
+## 6. Releasing a new version
+1. Make the change and run the tests.
+2. Add a new `## x.y.z - YYYY-MM-DD` section at the **top** of `build_ledger/CHANGELOG.md` (Added / Changed / Fixed / Security).
+3. Set the same version in `build_ledger/config.yaml` and add a row to the version history in `ADMIN_GUIDE.md`.
+4. Push to `main`. Home Assistant offers the update and shows the changelog.
+
+## 7. Ideas for later
 - Dashboard (month-to-date sales, profit, GST owing, low stock, unpaid invoices).
 - Quotes that convert to invoices; partial payments.
 - Time tracking with a timer per project.
