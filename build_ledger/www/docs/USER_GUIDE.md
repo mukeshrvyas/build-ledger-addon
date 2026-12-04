@@ -54,7 +54,7 @@ Under the password box, a note tells you whether **server sync is on** and which
 
 - After 5 wrong passwords the app makes you wait before trying again, and the wait gets longer each time.
 - The app locks itself when you haven't used it for a while (5 minutes by default; change it in **More → Security**).
-- If you turned on two-factor authentication, enter the 6-digit code from your authenticator app, or one of your recovery codes.
+- If you turned on **multi-factor authentication (MFA)**, the app then asks you to verify it's you: tap **Use passkey or security key**, enter the 6-digit code from one of your authenticator apps, or use a recovery code. If you chose **2 different extra methods**, you do this twice with two different methods (for example your passkey, then a code).
 
 ---
 
@@ -271,7 +271,24 @@ Shows the status, username, last sync time and server address.
 
 ### Security
 
-- **Turn on two-factor**: scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password…) and enter the 6-digit code. Save the 8 recovery codes it shows you.
+- **Change password**, **New recovery key**, **Lock now** and **Lock automatically after** 1, 5, 15 or 30 minutes (see below).
+
+### Multi-factor authentication (MFA)
+
+MFA means signing in needs your password **plus** something only you have. It replaces the earlier "two-factor" option. If you had two-factor turned on, it is now your first MFA method: the same authenticator app and the same recovery codes keep working.
+
+You can add as many methods as you like:
+
+- **Authenticator app**: tap **Add authenticator app**, scan the QR code with Google Authenticator, Microsoft Authenticator, Aegis, 1Password or similar, give it a name and enter the 6-digit code. You can add one per phone or tablet.
+- **Passkey or security key**: tap **Add passkey or security key**, give it a name ("My phone", "YubiKey") and confirm with your fingerprint, face, PIN or by touching the key. A passkey works only at the address where you added it, so also keep an authenticator app as a backup.
+- **Recovery codes**: when you add your first method you get 8 single-use codes. Save them somewhere safe. **New recovery codes** replaces them.
+
+**Signing in needs**: choose **Password + 1 extra method** (the usual) or **Password + 2 different extra methods** (stronger; for example passkey and code). A recovery code on its own always gets you in, for when you have lost your devices.
+
+To **remove** a method, go back to 1 extra method, or make new recovery codes, you first confirm it's you with one of your current methods. Removing the last method turns MFA off.
+
+### Password and recovery key
+
 - **Change password**: with sync on, your other devices will ask for the new password once.
 - **New recovery key**: makes a new key; the old one stops working.
 - **Lock now** and **Lock automatically after** 1, 5, 15 or 30 minutes.
@@ -308,7 +325,8 @@ From then on, changes on any device appear on the others within about 30 seconds
 
 | Problem | What to do |
 |---|---|
-| Forgot your password | On the sign-in screen tap **Forgot password?**, enter your recovery key and choose a new password. Two-factor is turned off; turn it on again in More. |
+| Lost your phone with the authenticator app or passkey | Sign in with your password and a **recovery code**. Then in **More → Multi-factor authentication**, remove the lost method and add a new one. |
+| Forgot your password | On the sign-in screen tap **Forgot password?**, enter your recovery key and choose a new password. MFA is turned off; add your methods again in **More → Multi-factor authentication**. |
 | Lost your password **and** recovery key | Tap **Forgot password? → Erase this device**, then **Create account** with your sync username and the password from another device. Your data comes back from the server. Without sync, import your latest backup. |
 | "Wrong username or password" | Check the username in the box, and Caps Lock. After a password change on another device, use the new password. |
 | Status says **Offline** | Your changes are kept and sent automatically when the connection is back. |
@@ -322,6 +340,8 @@ From then on, changes on any device appear on the others within about 30 seconds
 ---
 
 ## 13. Quick answers
+
+**What is the difference between 2FA and MFA?** Two-factor (2FA) allowed one authenticator app. MFA lets you add several: authenticator apps, passkeys and security keys, and choose whether signing in needs one or two of them. Your old setup carries over automatically.
 
 **Is my data private?** Yes. It is encrypted on your device before it is stored or synced. The server only stores scrambled data and cannot read it.
 

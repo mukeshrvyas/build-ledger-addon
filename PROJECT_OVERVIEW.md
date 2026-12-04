@@ -1,6 +1,6 @@
 # Build Ledger — Project Overview
 
-> Current add-on version: **1.0.7** (3 Dec 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
+> Current add-on version: **1.0.8** (4 Dec 2026). Previous review baseline: v1.0.3 @ `40ee7df`.
 
 Build Ledger is an end-to-end encrypted cost tracker for art and woodwork builds, packaged as a **Home Assistant OS add-on**. A small Python server serves a single-page web app and stores one encrypted vault per sync user, so data can sync between devices. All business data is encrypted **in the browser**: the server only ever sees ciphertext.
 
@@ -14,6 +14,7 @@ build-ledger-addon/
 ├── PROJECT_OVERVIEW.md       This file
 ├── THIRD_PARTY_NOTICES.md    Libraries used and their licences
 ├── LICENSE                   MIT
+├── docs/diagrams/            yEd .graphml diagrams + PNG previews + make_diagrams.py
 ├── repository.yaml           HA add-on repository manifest
 └── build_ledger/
     ├── CHANGELOG.md          Changes per version (newest first); shown by HA in the update dialog
@@ -42,7 +43,7 @@ Bottom navigation: **Projects · Stock · Tools · Books · Reports · More**
 - **Scan receipt → stock**: photo → on-device OCR → rows re-joined from text positions (tilt-corrected) → parser for shop receipts, tax-invoice columns, dockets with item codes, quantity/weight lines, discounts and common misreads → review screen (numbered editable lines with unit-cost hints, unrecognised lines addable, extra pages) → **Add to inventory**, **Enter manually** or **Cancel**.
 - **Documents and photos** on any record (encrypted, stored on the device only).
 - **Reports**: sales, GST summary, customer summary/details, purchases, vendor details, project profit, stock by lot/item; CSV export and print.
-- **More**: business settings, **server sync management**, 2FA, recovery key, password change, auto-lock, encrypted/plain export, import, **Help (User guide, Administrator guide)**, erase this device.
+- **More**: business settings, **server sync management**, MFA (authenticator apps, passkeys / security keys, recovery codes; 1 or 2 extra methods), recovery key, password change, auto-lock, encrypted/plain export, import, **Help (User guide, Administrator guide)**, erase this device.
 - **Guides** (new in 1.0.5): the Markdown files in `build_ledger/www/docs/` are the single source. GitHub renders them, and the app fetches and renders them in More → Help and on the sign-in Help screen, so one edit updates both.
 
 ---
@@ -74,7 +75,7 @@ Bottom navigation: **Projects · Stock · Tools · Books · Reports · More**
 | Recovery key | 160-bit Base32; PBKDF2 100,000 rounds; wraps the same DEK |
 | Server token | PBKDF2-SHA-256(password, "buildledger-auth\|" + username, 600,000) → 256-bit hex. Server stores only SHA-256(token) |
 | Vault blob | `{v:3, mt, salt, iter, pw, rs, iv, ct}`; `ct` = AES-GCM(JSON `{db, auth}`), AAD `"vault"`; `mt` = time the password/recovery wrapping last changed |
-| 2FA | TOTP (RFC 6238) + single-use recovery codes |
+| MFA | `AUTH.mfa = {need: 1|2, factors: [...]}`. Factor types: TOTP (RFC 6238, ±1 step, replay-protected, a factor can't count twice) and passkey / security key (WebAuthn, ES256 or RS256; public key stored, signature verified in the browser with Web Crypto together with challenge, origin, RP-ID hash, user-present flag and signature counter). Recovery codes: 8 single-use, SHA-256 hashed in `AUTH.rec`. Removing a method, lowering to 1 or new codes needs a current method. Old `AUTH.totp` is converted on sign-in. MFA gates the sign-in screen; the data stays encrypted by the password-wrapped key. |
 
 ### 3.2 Sync design
 - **Register once.** The server URL is entered at sign-up (or once when turning sync on). It is stored inside the encrypted vault, and as non-secret text `{user, url, on}` for the read-only notice on the sign-in screen. Sign-in needs only username and password.
@@ -139,6 +140,7 @@ Missing or malformed token → 401, wrong token → 403. Bodies are limited to 2
 Run from a checkout with Python 3, Playwright and Chrome:
 - `test_server.py`: 12 API tests (auth, legacy upgrade, conflicts, tombstones, moves, rotation, limits, concurrency, static files, options).
 - 1.0.6 features (58 checks): real OCR of a docket, supermarket receipt, tilted A4 invoice photo and tax invoice; editing every line field; other lines; second page; stock item/lot edits with cost propagation; search; charge override; editing stock used. Receipt parser: 8 layouts. Upgrade from 1.0.5 with sync on (10 checks).
+- MFA (42 checks): upgrade from 1.0.7 2FA (same app + codes), second app, passkeys via a virtual authenticator, tampered key refused, replay refused, 2-method sign-in, recovery codes, removal, recovery-key reset, joined device.
 - Guides in the app (21 checks): open from More and the sign-in Help screen, all sections and tables render, Contents links work, phone width, offline fallback link.
 - Browser end-to-end: upgrade of a real v1.0.3 profile with no data loss (15 checks), receipt OCR on a clean scan and a phone-style photo (23), regression of all existing features (31), three devices and two servers covering join, merge, password change, move, delete, keep, turn off and offline (42).
 

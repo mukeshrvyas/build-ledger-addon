@@ -578,10 +578,11 @@ function render(){
     '<div class="btns"><button onclick="saveSet()">Save settings</button></div></div>'+
     syncCard()+
     '<div class="card"><b>Security</b><div class="mu">Everything on this device is encrypted with AES-256-GCM. Your password (PBKDF2-SHA-256, 600,000 rounds) unlocks a random data key, and your recovery key can unlock it too if you forget the password.</div>'+
-    '<div class="row" style="margin-top:8px"><span>Two-factor authentication</span><b>'+(AUTH?.totp?.on?'On':'Off')+'</b></div>'+
+    '<div class="row" style="margin-top:8px"><span>Multi-factor authentication</span><b>'+(mfaOn()?'On, '+mfaF().length+' method'+(mfaF().length>1?'s':''):'Off')+'</b></div>'+
     '<div class="row"><span>Recovery key</span><b>'+(META?.rs?'Set up':'Not set')+'</b></div>'+
-    '<div class="btns"><button onclick="'+(AUTH?.totp?.on?'twofaOff()':'twofaOn()')+'">'+(AUTH?.totp?.on?'Turn off two-factor':'Turn on two-factor')+'</button><button class="g" onclick="pwForm()">Change password</button><button class="g" onclick="recoveryNew()">New recovery key</button><button class="g" onclick="lock()">Lock now</button></div>'+
+    '<div class="btns"><button class="g" onclick="pwForm()">Change password</button><button class="g" onclick="recoveryNew()">New recovery key</button><button class="g" onclick="lock()">Lock now</button></div>'+
     '<label for="al">Lock automatically after</label><select id="al" onchange="AUTH.auto=+this.value;save();toast(\'Saved\')">'+[1,5,15,30].map(x=>'<option value="'+x+'" '+(x==(AUTH?.auto||5)?'selected':'')+'>'+x+' minute'+(x>1?'s':'')+' idle</option>').join('')+'</select></div>'+
+    mfaCard()+
     '<div class="card"><p class="mu">Data, documents and photos are stored encrypted on this device. The encrypted export includes everything plus the app code, so you can import it on another server or device.</p>'+
     '<div class="btns"><button onclick="exportEnc()">Export everything (encrypted)</button><button class="g" onclick="exportPlain()">Plain zip (not encrypted)</button><button class="g" onclick="$(\'#imp\').click()">Import backup</button></div>'+
     '<input id="imp" type="file" accept=".zip,.json,.blx,application/zip,application/json" hidden onchange="imp(this.files[0])"></div>'+
@@ -1147,11 +1148,52 @@ const b32dec=t=>{let bits='';for(const c of t)bits+=B32.indexOf(c).toString(2).p
 async function totpAt(sec,counter){const k=await crypto.subtle.importKey('raw',b32dec(sec),{name:'HMAC',hash:'SHA-1'},false,['sign']),c=new DataView(new ArrayBuffer(8));
   c.setUint32(0,Math.floor(counter/2**32));c.setUint32(4,counter>>>0);const h=new Uint8Array(await crypto.subtle.sign('HMAC',k,c.buffer)),o=h[19]&15;
   return String(((h[o]&0x7f)<<24|h[o+1]<<16|h[o+2]<<8|h[o+3])%1e6).padStart(6,'0')}
-async function checkCode(code){const t=AUTH.totp,now=Math.floor(Date.now()/30000);code=code.replace(/\s/g,'');
-  for(const d of[-1,0,1]){const c=now+d;if(c<=(t.last||0))continue;if(await totpAt(t.s,c)===code){t.last=c;return true}}return false}
-async function checkRecovery(code){const h=await sha(code.replace(/[\s-]/g,'').toUpperCase()),i=(AUTH.rec||[]).indexOf(h);if(i<0)return false;AUTH.rec.splice(i,1);return true}
+/* ---------- multi-factor authentication (MFA) ----------
+   AUTH.mfa = {need: 1|2, factors: [ {id,type:'totp',name,s,last,added,used} | {id,type:'passkey',name,cid,pk,alg,count,rp,added,used} ]}
+   AUTH.rec = SHA-256 hashes of single-use recovery codes. Older "two-factor" setups (AUTH.totp) are converted on sign-in. */
+const mfaF=()=>AUTH?.mfa?.factors||[];
+const mfaOn=()=>mfaF().length>0;
+const b64u=b=>b64(b instanceof ArrayBuffer?new Uint8Array(b):b).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64u=s=>unb64(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4));
+function mfaMigrate(a){if(!a)return;
+  if(a.totp){if(a.totp.on&&a.totp.s){a.mfa=a.mfa||{need:1,factors:[]};a.mfa.factors=a.mfa.factors||[];
+      if(!a.mfa.factors.some(f=>f.type=='totp'&&f.s==a.totp.s))a.mfa.factors.unshift({id:uid(),type:'totp',name:'Authenticator app',s:a.totp.s,last:a.totp.last||0,added:''})}
+    delete a.totp}
+  if(a.mfa){a.mfa.factors=a.mfa.factors||[];if(!a.mfa.factors.length)a.mfa=null;else a.mfa.need=Math.max(1,Math.min(a.mfa.need||1,2))}}
+async function checkCode(code,skip=[]){code=String(code||'').replace(/\s/g,'');if(!/^\d{6}$/.test(code))return null;const now=Math.floor(Date.now()/30000);
+  for(const f of mfaF()){if(f.type!='totp'||skip.includes(f.id))continue;
+    for(const d of[-1,0,1]){const c=now+d;if(c<=(f.last||0))continue;if(await totpAt(f.s,c)===code){f.last=c;f.used=today();return f}}}
+  return null}
+async function checkRecovery(code){const h=await sha(String(code||'').replace(/[\s-]/g,'').toUpperCase()),i=(AUTH.rec||[]).indexOf(h);if(i<0)return false;AUTH.rec.splice(i,1);return true}
+/* passkeys and security keys (WebAuthn). The signature is verified here with the public key saved when it was added. */
+const pkSupported=()=>!!(window.PublicKeyCredential&&navigator.credentials&&window.isSecureContext);
+const pkHere=(skip=[])=>mfaF().filter(f=>f.type=='passkey'&&f.rp==location.hostname&&!skip.includes(f.id));
+function derToRaw(d){let i=2;if(d[1]&0x80)i=2+(d[1]&0x7f);
+  const part=()=>{i++;const n=d[i++];let v=d.slice(i,i+n);i+=n;while(v.length>32&&v[0]==0)v=v.slice(1);const o=new Uint8Array(32);o.set(v,32-v.length);return o};
+  const r=part(),s=part(),o=new Uint8Array(64);o.set(r);o.set(s,32);return o}
+async function pkCreate(name){const ch=rnd(32);
+  const cred=await navigator.credentials.create({publicKey:{rp:{name:CFG.appName||'Build Ledger',id:location.hostname},user:{id:rnd(16),name:AUTH.user||'owner',displayName:AUTH.user||'Build Ledger'},challenge:ch,
+    pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{userVerification:'preferred',residentKey:'discouraged'},attestation:'none',timeout:120000,
+    excludeCredentials:pkHere().map(f=>({type:'public-key',id:unb64u(f.cid)}))}});
+  const r=cred.response,cd=JSON.parse(TD.decode(r.clientDataJSON));
+  if(cd.type!='webauthn.create'||cd.challenge!=b64u(ch)||cd.origin!=location.origin)throw new Error('The passkey response did not match this request.');
+  const pk=r.getPublicKey?.(),alg=r.getPublicKeyAlgorithm?.();if(!pk||![-7,-257].includes(alg))throw new Error('This browser or key cannot be used here.');
+  return{id:uid(),type:'passkey',name,cid:b64u(cred.rawId),pk:b64(new Uint8Array(pk)),alg,count:0,rp:location.hostname,added:today()}}
+async function pkVerify(f,cred,ch){const r=cred.response,cd=JSON.parse(TD.decode(r.clientDataJSON));
+  if(cd.type!='webauthn.get'||cd.challenge!=b64u(ch)||cd.origin!=location.origin)return false;
+  const ad=new Uint8Array(r.authenticatorData),rp=new Uint8Array(await crypto.subtle.digest('SHA-256',TE.encode(f.rp)));
+  if(ad.length<37||rp.some((b,k)=>ad[k]!==b)||!(ad[32]&1))return false; /* right site, user present */
+  const cnt=new DataView(ad.buffer,ad.byteOffset+33,4).getUint32(0),h=new Uint8Array(await crypto.subtle.digest('SHA-256',r.clientDataJSON)),data=new Uint8Array(ad.length+32);data.set(ad);data.set(h,ad.length);
+  const es=f.alg==-7,key=await crypto.subtle.importKey('spki',unb64(f.pk),es?{name:'ECDSA',namedCurve:'P-256'}:{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+  const ok=await crypto.subtle.verify(es?{name:'ECDSA',hash:'SHA-256'}:'RSASSA-PKCS1-v1_5',key,es?derToRaw(new Uint8Array(r.signature)):r.signature,data);
+  if(!ok||(cnt&&f.count&&cnt<=f.count))return false; /* bad signature, or a cloned key replaying an old counter */
+  f.count=cnt;return true}
+async function pkAssert(skip=[]){const fs=pkHere(skip);if(!fs.length)return null;const ch=rnd(32);
+  const cred=await navigator.credentials.get({publicKey:{challenge:ch,rpId:location.hostname,allowCredentials:fs.map(f=>({type:'public-key',id:unb64u(f.cid)})),userVerification:'preferred',timeout:120000}});
+  const f=cred&&fs.find(x=>x.cid===b64u(cred.rawId));if(!f)return null;if(!await pkVerify(f,cred,ch))return null;f.used=today();return f}
+async function genCodes(){const rc=[],hs=[];for(let i=0;i<8;i++){const c=b32enc(rnd(5));rc.push(c.slice(0,4)+'-'+c.slice(4));hs.push(await sha(c))}AUTH.rec=hs;return rc}
 function lockUI(html){let el=$('#lock');if(!el){el=document.createElement('div');el.id='lock';document.body.append(el)}el.innerHTML=`<main><h1>${esc(CFG.appName||'Build Ledger')}</h1>${html}</main>`;el.onkeydown=e=>{if(e.key=='Enter'&&e.target.tagName=='INPUT'&&e.target.type!='checkbox'){e.preventDefault();$('#lf')?.onsubmit?.({preventDefault(){}})}}}
-function upgradeAuth(){if(AUTH.authHash)AUTH.legacyH=AUTH.authHash;delete AUTH.authHash;delete AUTH.pw;AUTH.rec=AUTH.rec||[];AUTH.auto=AUTH.auto||5}
+function upgradeAuth(){if(AUTH.authHash)AUTH.legacyH=AUTH.authHash;delete AUTH.authHash;delete AUTH.pw;AUTH.rec=AUTH.rec||[];AUTH.auto=AUTH.auto||5;mfaMigrate(AUTH)}
 function startApp(){$('#lock')?.remove();_last=Date.now();go('list');saveQuiet();const pw=LOGIN_PW;
   if(AUTH.notice)toast(AUTH.notice,7000);
   if(AUTH.sync?.on)syncNow({pw});
@@ -1181,12 +1223,12 @@ function showSetup(legacy){const def=CFG.serverUrl||(CFG.local?location.origin:'
         else reset=r.kind=='deleted'}
       msg.textContent='Encrypting your data…';
       if(joined){const oa=joined.o.auth||{};KEY=joined.dek;META=joined.m;db=joined.o.db||fresh();
-        AUTH={totp:oa.totp||null,rec:oa.rec||[],auto:oa.auto||5,email:oa.email,mt:joined.mt||0,syncAsked:1};norm();
+        AUTH={mfa:oa.mfa||null,totp:oa.totp||null,rec:oa.rec||[],auto:oa.auto||5,email:oa.email,mt:joined.mt||0,syncAsked:1};mfaMigrate(AUTH);norm();
         if(legacy){try{const ld=JSON.parse(legacy);fillU(ld);db=mergeDb(db,ld);norm()}catch(_){}}
         setSync(u,surl,tok,joined.rev,false);AUTH.sync.dirty=legacy?1:0}
       else{let d=fresh();if(legacy){try{d=JSON.parse(legacy)}catch(_){}}
         KEY=await newDek();const salt=rnd(16);META={salt,iter:ITER,pw:await wrapDek(await kek(a,salt,ITER),KEY),rs:null};
-        AUTH={totp:null,rec:[],auto:5,user:u,mt:Date.now(),syncAsked:1};db=d;norm();if(sync)setSync(u,surl,tok,0,reset)}
+        AUTH={mfa:null,rec:[],auto:5,user:u,mt:Date.now(),syncAsked:1};db=d;norm();if(sync)setSync(u,surl,tok,0,reset)}
       AUTH.user=u;shadowInit();await flush();
       if(!await vaultLoad())throw new Error('save');await migrateBlobs();localStorage.removeItem(K);LOGIN_PW=a;passed();
       if(joined)toast(`Restored ${db.projects.length} project${db.projects.length==1?'':'s'} and ${db.items.length} stock item${db.items.length==1?'':'s'} from the server.`,6000);
@@ -1213,7 +1255,7 @@ function showLogin(){const si=syncInfo();
       const vu=(AUTH.user||'').toLowerCase();if(vu&&u.toLowerCase()!==vu)throw new Error('user');
       if(!vu&&u)AUTH.user=u;
       upgradeAuth();shadowInit();await flush();LOGIN_PW=pw;
-      if(AUTH.totp?.on)show2fa();else{passed();afterAuth()}}
+      if(mfaOn())showMfa();else{passed();afterAuth()}}
     catch(err){KEY=null;META=null;AUTH=null;db=fresh();failed();const w2=wait();msg.textContent=w2?`Wrong username or password. Too many attempts, wait ${w2} seconds.`:'Wrong username or password.';$('#lp1').value=''}}
 }
 function showLoginHelp(){const back=localStorage.getItem(VK)?showLogin:()=>showSetup(localStorage.getItem(K));
@@ -1236,7 +1278,7 @@ function showLoginHelp(){const back=localStorage.getItem(VK)?showLogin:()=>showS
   <div class="btns"><button class="g" id="lh-back">Back</button></div>`);
   $('#lh-back').onclick=back;$('#lh-ug').onclick=()=>guideLock('user',showLoginHelp);$('#lh-ag').onclick=()=>guideLock('admin',showLoginHelp)}
 function showForgot(){
-  lockUI(`<p class="mu">Enter your recovery key and choose a new password. Two-factor authentication is turned off so you can set it up again afterwards.</p>
+  lockUI(`<p class="mu">Enter your recovery key and choose a new password. Multi-factor authentication (MFA) is turned off so you can add your sign-in methods again afterwards.</p>
   <div id="lf"><label for="rk1">Recovery key</label><input id="rk1" autocomplete="off" autocapitalize="characters" required>
   <div class="btns"><button type="button" class="g" id="rkp">Paste recovery key</button></div>
   <label for="lp1">New password (at least 10 characters)</label><input id="lp1" type="password" autocomplete="new-password" required>
@@ -1251,9 +1293,9 @@ function showForgot(){
     try{const v=JSON.parse(await vaultLoad());if(v.v!=3||!v.rs){msg.textContent='No recovery key was set up on this device. Erase this device and restore from the server or a backup instead.';return}
       const m=metaOf(v),dek=await unwrapDek(await kek(rkNorm($('#rk1').value),m.rs.salt,m.rs.iter),m.rs.iv,m.rs.wk);
       const o=JSON.parse(TD.decode(await unaes(dek,unb64(v.iv),unb64(v.ct),'vault')));
-      KEY=dek;m.salt=rnd(16);m.iter=ITER;m.pw=await wrapDek(await kek(np,m.salt,ITER),dek);META=m;db=o.db;AUTH=o.auth||{auto:5};AUTH.totp=null;AUTH.rec=[];norm();upgradeAuth();
+      KEY=dek;m.salt=rnd(16);m.iter=ITER;m.pw=await wrapDek(await kek(np,m.salt,ITER),dek);META=m;db=o.db;AUTH=o.auth||{auto:5};delete AUTH.totp;AUTH.mfa=null;AUTH.rec=[];norm();upgradeAuth();
       AUTH.mt=Date.now();if(AUTH.sync?.on){const nt=await mkTok(AUTH.sync.user,np);AUTH.rot={old:AUTH.rot?.old||AUTH.tok,new:nt};AUTH.tok=nt;AUTH.sync.dirty=1}
-      shadowInit();await flush();passed();LOGIN_PW=np;startApp();toast('Password reset. Set up two-factor again in More.')}
+      shadowInit();await flush();passed();LOGIN_PW=np;startApp();toast('Password reset. MFA was turned off: add your sign-in methods again in More.',7000)}
     catch(err){KEY=null;META=null;failed();const w2=wait();msg.textContent=w2?`That recovery key is not valid. Too many attempts, wait ${w2} seconds.`:'That recovery key is not valid.'}}
 }
 async function mkRecovery(dek){const rk=b32enc(rnd(20)),salt=rnd(16),w=await wrapDek(await kek(rk,salt,100000),dek);return{rk,rs:{salt,iter:100000,iv:w.iv,wk:w.wk}}}
@@ -1265,7 +1307,7 @@ function showRecoveryKey(rk,rs,done){
   <div class="btns"><button class="g" id="rkc">Copy</button><button class="g" id="rkd">Download file</button></div>
   <label for="rke1">Email a copy to yourself (optional)</label><input id="rke1" type="email" autocomplete="email" value="${esc(AUTH?.email||'')}">
   <div class="btns"><button class="g" id="rke">Email it to me</button></div><div id="rkem"></div>
-  <div class="mu">This opens your own mail app with the key filled in. Only do this if your email account has a strong password and two-factor, because anyone who can read that email can unlock your data.</div>
+  <div class="mu">This opens your own mail app with the key filled in. Only do this if your email account has a strong password and multi-factor sign-in, because anyone who can read that email can unlock your data.</div>
   <label for="rkv">To confirm you saved it, type the last 4 characters</label><input id="rkv" autocomplete="off">
   <div class="mu" id="lmsg" role="status"></div><div class="btns"><button id="rkok">Continue</button></div>`);
   $('#rkc').onclick=async()=>{if(await copyText(g))toast('Copied');else{selectEl($('#rkk'));$('#lmsg').textContent='Copying is blocked here. The key is selected: press and hold it, then choose Copy.'}};
@@ -1279,15 +1321,6 @@ function showRecoveryKey(rk,rs,done){
 function recoveryNew(){sheet('Make a new recovery key',[{k:'pw',l:'Your password',t:'password',req:1}],
   v=>{(async()=>{if(!await verifyPw(v.pw)){toast('Password is wrong');return}const{rk,rs}=await mkRecovery(KEY);showRecoveryKey(rk,rs,()=>{$('#lock')?.remove();render();toast('New recovery key saved')})})();return true},
   'Continue','The old recovery key stops working once you save the new one.')}
-function show2fa(){
-  lockUI(`<p class="mu">Enter the 6-digit code from your authenticator app, or a recovery code.</p><div id="lf"><label for="c1">Code</label><input id="c1" autocomplete="one-time-code" inputmode="text" required>
-  <div class="mu" id="lmsg" role="status"></div><div class="btns"><button type="button" onclick="$('#lf').onsubmit({preventDefault(){}})">Verify</button><button type="button" class="g" id="bk">Back</button></div></div>`);
-  $('#bk').onclick=()=>{KEY=null;META=null;db=fresh();AUTH=null;LOGIN_PW=null;showLogin()};
-  $('#lf').onsubmit=async e=>{e.preventDefault();const msg=$('#lmsg'),w=wait();if(w){msg.textContent=`Too many attempts. Wait ${w} seconds.`;return}
-    const c=$('#c1').value.trim();let ok=false;try{ok=/^\d{6}$/.test(c.replace(/\s/g,''))?await checkCode(c):await checkRecovery(c)}catch(err){}
-    if(ok){passed();await flush().catch(()=>{});save();afterAuth();if(!AUTH.rec.length)toast('No recovery codes left. Make new ones in More.')}
-    else{failed();const w2=wait();msg.textContent=w2?`Wrong code. Too many attempts, wait ${w2} seconds.`:'Wrong code.';$('#c1').value=''}}
-}
 async function lock(){await flush();clearTimeout(_t);clearTimeout(SY.t);KEY=null;META=null;AUTH=null;SHADOW=null;LOGIN_PW=null;SY.status='';SY.asked=false;db=fresh();close();$('#app').innerHTML='';$('#nav').innerHTML='';showLogin()}
 function eraseAll(){if(!confirm('This permanently erases ALL data, documents and the password on this device. Only continue if you have an export to restore from.'))return;
   if(!confirm('Erase everything on this device now?'))return;KEY=null;clearTimeout(_t);for(const k of[VK,FK,K,SK])localStorage.removeItem(k);
@@ -1300,21 +1333,68 @@ function pwForm(){sheet('Change password',[{k:'cur',l:'Current password',t:'pass
       if(AUTH.sync?.on){const nt=await mkTok(AUTH.sync.user,v.n1);AUTH.rot={old:AUTH.rot?.old||AUTH.tok,new:nt};AUTH.tok=nt;AUTH.sync.dirty=1;schedSync(500)}
       await flush();toast(AUTH.sync?.on?'Password changed. Your other devices will ask for the new password.':'Password changed')})();return true},'Change password','Your recovery key keeps working after a password change. With sync on, the new password applies to all your devices.')}
 const loadQr=()=>window.qrcode?Promise.resolve():loadScript(new URL('vendor/qrcode/qrcode.js',location.href).href).catch(()=>loadScript('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js','sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k'));
-async function twofaOn(){
-  const sec=b32enc(rnd(20)),url=`otpauth://totp/Build%20Ledger:owner?secret=${sec}&issuer=Build%20Ledger`;
-  sheet('Turn on two-factor authentication',[{k:'code',l:'6-digit code from your authenticator app',req:1}],
-    v=>{(async()=>{AUTH.totp={s:sec,on:false,last:0};if(!await checkCode(v.code)){AUTH.totp=null;toast('That code did not match. Try the next one.');return}
-      const rc=[],hs=[];for(let i=0;i<8;i++){const c=b32enc(rnd(5));rc.push(c.slice(0,4)+'-'+c.slice(4));hs.push(await sha(c))}
-      AUTH.totp.on=true;AUTH.rec=hs;save();close();render();showCodes(rc)})();return false},
-    'Turn on',`Scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password) or type this key in: <b style="overflow-wrap:anywhere;font-family:ui-monospace,monospace">${sec}</b>`);
+function showMfa(){const need=Math.min(AUTH.mfa.need||1,mfaF().length),done=[];
+  const finish=rec=>{(async()=>{passed();await flush().catch(()=>{});save();afterAuth();
+    if(rec)toast(AUTH.rec.length?`Recovery code used, ${AUTH.rec.length} left. Check your sign-in methods in More.`:'That was your last recovery code. Make new ones in More.',7000);
+    else if(!AUTH.rec.length)toast('No recovery codes left. Make new ones in More.')})()};
+  const step=()=>{const pks=pkSupported()?pkHere(done):[],tot=mfaF().filter(f=>f.type=='totp'&&!done.includes(f.id));
+    lockUI(`<p class="mu">${need>1?`Verify it's you, step ${done.length+1} of ${need}.${done.length?' Use a different method this time.':''}`:"Verify it's you with one of your sign-in methods."}</p><div id="lf">
+    ${pks.length?`<div class="btns"><button type="button" id="mpk">Use passkey or security key</button></div>`:''}
+    ${tot.length?`<label for="c1">6-digit code from your authenticator app</label><input id="c1" autocomplete="one-time-code" inputmode="numeric" maxlength="7">`:''}
+    <details id="mrd" ${pks.length||tot.length?'':'open'}><summary class="mu" style="margin-top:14px">Lost your device? Use a recovery code</summary><label for="c2">Recovery code</label><input id="c2" autocomplete="off" autocapitalize="characters"></details>
+    <div class="mu" id="lmsg" role="status"></div><div class="btns">${submitBtn('Verify')}<button type="button" class="g" id="bk">Back</button></div></div>`);
+    const msg=$('#lmsg');
+    $('#bk').onclick=()=>{KEY=null;META=null;db=fresh();AUTH=null;LOGIN_PW=null;showLogin()};
+    const good=f=>{done.push(f.id);if(done.length>=need)finish(false);else step()};
+    const bad=t=>{failed();const w2=wait();msg.textContent=w2?`${t} Too many attempts, wait ${w2} seconds.`:t};
+    if($('#mpk'))$('#mpk').onclick=async()=>{const w=wait();if(w){msg.textContent=`Too many attempts. Wait ${w} seconds.`;return}msg.textContent='Follow the prompt from your device or security key…';
+      let f=null;try{f=await pkAssert(done)}catch(err){msg.textContent='The passkey prompt was cancelled or timed out. Try again, or use another method.';return}
+      if(f)good(f);else bad('That passkey was not accepted.')};
+    $('#lf').onsubmit=async e=>{e.preventDefault();const w=wait();if(w){msg.textContent=`Too many attempts. Wait ${w} seconds.`;return}
+      const c1=($('#c1')?.value||'').trim(),c2=($('#c2')?.value||'').trim();
+      if(c2){if(await checkRecovery(c2))finish(true);else{bad('That recovery code is not valid.');$('#c2').value=''}return}
+      if(!c1){msg.textContent=pks.length?'Use your passkey, enter a code, or use a recovery code.':'Enter the code from your authenticator app, or a recovery code.';return}
+      const f=await checkCode(c1,done);if(f)good(f);else{bad('Wrong code.');$('#c1').value=''}};
+    ($('#c1')||$('#mpk')||$('#c2'))?.focus()};
+  step()}
+function mfaCard(){const fs=mfaF(),need=AUTH?.mfa?.need||1;
+  return '<div class="card" id="mfa"><b>Multi-factor authentication (MFA)</b><div class="mu">'+(fs.length?`On. Signing in on this device needs your password plus ${need==2&&fs.length>1?'2 different methods from the list':'1 of the methods below'}.`:'Off. Add an authenticator app or a passkey so signing in needs more than your password.')+'</div>'+
+    fs.map(f=>`<div class="row" style="border-top:1px solid var(--ln);padding:8px 0;align-items:center"><span><b>${esc(f.name)}</b><br><span class="mu">${f.type=='totp'?'Authenticator app':'Passkey or security key'+(f.rp!=location.hostname?' (only works at '+esc(f.rp)+')':'')}${f.added?' · added '+esc(f.added):''}${f.used?' · last used '+esc(f.used):''}</span></span><button class="d" style="min-height:36px;padding:4px 10px;flex:none" onclick="mfaRemove('${esc(f.id)}')">Remove</button></div>`).join('')+
+    (fs.length>1?`<label for="mneed">Signing in needs</label><select id="mneed" onchange="mfaNeed(+this.value)"><option value="1" ${need==1?'selected':''}>Password + 1 extra method</option><option value="2" ${need==2?'selected':''}>Password + 2 different extra methods</option></select>`:'')+
+    (fs.length?`<div class="row" style="margin-top:8px"><span>Recovery codes left</span><b>${(AUTH.rec||[]).length}</b></div>`:'')+
+    '<div class="btns"><button onclick="mfaAddTotp()">Add authenticator app</button>'+(pkSupported()?'<button class="g" onclick="mfaAddPasskey()">Add passkey or security key</button>':'')+(fs.length?'<button class="g" onclick="mfaNewCodes()">New recovery codes</button>':'')+'</div></div>'}
+/* ask for one current method before lowering security */
+function mfaVerify(title,cb){
+  sheet(title,[{k:'code',l:'Code from an authenticator app, or a recovery code'}],v=>{(async()=>{const c=(v.code||'').trim();if(!c){toast('Enter a code, or use your passkey');return}
+      const ok=/^\d{6}$/.test(c.replace(/\s/g,''))?!!(await checkCode(c)):await checkRecovery(c);if(!ok){toast('That code did not match');return}close();cb()})();return false},
+    'Confirm',"Confirm it's you with one of your current sign-in methods.");
+  if(pkSupported()&&pkHere().length){const b=document.createElement('button');b.type='button';b.className='g';b.style.cssText='width:100%;margin:8px 0';b.textContent='Use passkey or security key';
+    b.onclick=async()=>{try{const f=await pkAssert();if(f){close();cb()}else toast('That passkey was not accepted')}catch(e){toast('The passkey prompt was cancelled')}};$('#sbody').querySelector('h2').after(b)}}
+async function mfaAdded(f,label){const first=!mfaOn();AUTH.mfa=AUTH.mfa||{need:1,factors:[]};AUTH.mfa.factors.push(f);
+  if(first||!(AUTH.rec||[]).length){const rc=await genCodes();save();close();render();showCodes(rc,first)}else{save();close();render();toast(label+' added')}}
+async function mfaAddTotp(){const n=mfaF().filter(f=>f.type=='totp').length,sec=b32enc(rnd(20)),acct=encodeURIComponent((CFG.appName||'Build Ledger')+':'+(AUTH.user||'owner')),url=`otpauth://totp/${acct}?secret=${sec}&issuer=${encodeURIComponent(CFG.appName||'Build Ledger')}`;
+  sheet('Add an authenticator app',[{k:'name',l:'Name (so you can tell your methods apart)',v:n?'Authenticator app '+(n+1):'Authenticator app',req:1},{k:'code',l:'6-digit code from the app',req:1}],
+    v=>{(async()=>{const f={id:uid(),type:'totp',name:v.name,s:sec,last:0,added:today()},now=Math.floor(Date.now()/30000);let ok=false;
+      for(const d of[-1,0,1])if(await totpAt(sec,now+d)===String(v.code).replace(/\s/g,'')){f.last=now+d;ok=true;break}
+      if(!ok){toast('That code did not match. Try the next one.');return}await mfaAdded(f,v.name)})();return false},
+    'Add',`Scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password) or type this key in: <b style="overflow-wrap:anywhere;font-family:ui-monospace,monospace">${sec}</b>`);
   const h=document.createElement('div');h.style.cssText='background:#fff;padding:8px;width:220px;max-width:100%;margin:8px auto;border-radius:8px';$('#sbody').querySelector('h2').after(h);
   try{await loadQr();const q=qrcode(0,'M');q.addData(url);q.make();h.innerHTML=q.createSvgTag(5,0)}catch(e){h.remove()}}
-function showCodes(rc){$('#sbody').innerHTML=`<h2 style="margin-top:0">Save your recovery codes</h2><p class="mu">Each code works once if you lose your authenticator app. They are not shown again.</p>
+function mfaAddPasskey(){const n=pkHere().length;
+  sheet('Add a passkey or security key',[{k:'name',l:'Name (for example "My phone" or "YubiKey")',v:n?'Passkey '+(n+1):'Passkey',req:1}],
+    v=>{(async()=>{let f;try{f=await pkCreate(v.name)}catch(e){toast(e.name=='NotAllowedError'?'Cancelled.':e.name=='InvalidStateError'?'That key is already added.':(e.message||'Could not add the passkey'),6000);return}
+      await mfaAdded(f,v.name)})();return false},
+    'Continue',`Your device asks you to confirm with your fingerprint, face, PIN or by touching your security key. Passkeys work at this address only (${esc(location.hostname)}); also add an authenticator app so you can sign in from anywhere.`)}
+function mfaRemove(id){const f=mfaF().find(x=>x.id==id);if(!f)return;
+  mfaVerify('Remove '+f.name,()=>{AUTH.mfa.factors=mfaF().filter(x=>x.id!=id);
+    if(!AUTH.mfa.factors.length){AUTH.mfa=null;AUTH.rec=[];toast('Removed. MFA is now off.')}else{AUTH.mfa.need=Math.min(AUTH.mfa.need,AUTH.mfa.factors.length);toast('Removed')}save();render()})}
+function mfaNeed(n){if(n==2){AUTH.mfa.need=2;save();render();toast('Signing in now needs 2 different extra methods')}
+  else mfaVerify('Use 1 extra method',()=>{AUTH.mfa.need=1;save();render();toast('Signing in now needs 1 extra method')});if(n!=2)render()}
+function mfaNewCodes(){mfaVerify('New recovery codes',async()=>{const rc=await genCodes();save();render();showCodes(rc,false)})}
+function showCodes(rc,first){$('#sbody').innerHTML=`<h2 style="margin-top:0">Save your recovery codes</h2><p class="mu">${first?'MFA is on. ':'Your old recovery codes no longer work. '}Each code works once if you lose your devices. They are not shown again.</p>
   <div class="card" style="font-family:ui-monospace,monospace;columns:2">${rc.map(c=>`<div>${c}</div>`).join('')}</div>
   <div class="btns"><button id="cpy" class="g">Copy codes</button><button id="scx">I have saved them</button></div>`;
   $('#sheet').classList.add('open');$('#scx').onclick=close;$('#cpy').onclick=async()=>toast(await copyText(rc.join('\n'))?'Copied':'Copying is blocked here. Select the codes and copy them manually.')}
-function twofaOff(){sheet('Turn off two-factor authentication',[{k:'code',l:'Current 6-digit code or a recovery code',req:1}],
-  v=>{(async()=>{const ok=/^\d{6}$/.test(v.code.replace(/\s/g,''))?await checkCode(v.code):await checkRecovery(v.code);if(!ok){toast('That code did not match');return}AUTH.totp=null;AUTH.rec=[];save();close();render();toast('Two-factor turned off')})();return false},'Turn off')}
 ['pointerdown','keydown','touchstart','scroll'].forEach(e=>addEventListener(e,()=>{_last=Date.now()},{passive:true,capture:true}));
 setInterval(()=>{if(KEY&&AUTH&&Date.now()-_last>(AUTH.auto||5)*60000)lock()},10000);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();else if(KEY&&AUTH&&Date.now()-_last>(AUTH.auto||5)*60000)lock();else schedSync(500)});

@@ -1,6 +1,6 @@
 # Build Ledger Add-on for Home Assistant
 
-**Guides:** [User guide](build_ledger/www/docs/USER_GUIDE.md) · [Administrator guide](build_ledger/www/docs/ADMIN_GUIDE.md) (both are also in the app under **More → Help**)
+**Guides:** [User guide](build_ledger/www/docs/USER_GUIDE.md) · [Administrator guide](build_ledger/www/docs/ADMIN_GUIDE.md) (both are also in the app under **More → Help**) · [Diagrams (yEd)](docs/diagrams/README.md) · [Changelog](build_ledger/CHANGELOG.md)
 
 End-to-end encrypted cost tracker for art and woodwork builds: projects, stock (with FIFO lots), tools, vendors, purchases, customer invoices, GST and reports. Data is encrypted in the browser before it is stored or synced. The server only ever holds ciphertext.
 
@@ -50,7 +50,7 @@ Updates: when a new version is published here, Home Assistant shows an update fo
 
 - Data key: random AES-256-GCM key, wrapped with your password (PBKDF2-SHA-256, 600,000 rounds) and with a recovery key.
 - Server sign-in uses a separate token derived from the password (PBKDF2, 600,000 rounds). The server stores only a SHA-256 of that token, never the password or a fast hash of it.
-- Optional two-factor authentication (TOTP) and auto-lock.
+- Optional **multi-factor authentication (MFA)**: authenticator apps, passkeys and security keys, single-use recovery codes; sign-in can require 1 or 2 extra methods. Plus auto-lock.
 
 ## Uninstall
 

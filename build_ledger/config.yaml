@@ -1,5 +1,5 @@
 name: Build Ledger
-version: "1.0.7"
+version: "1.0.8"
 slug: build_ledger
 description: "End-to-end encrypted cost tracker for art/woodwork builds"
 url: "https://github.com/mukeshrvyas/build-ledger-addon"

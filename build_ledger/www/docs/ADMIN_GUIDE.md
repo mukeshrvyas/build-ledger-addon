@@ -193,6 +193,7 @@ The full list of changes is in `build_ledger/CHANGELOG.md`. Home Assistant shows
 
 | Version | Changes |
 |---|---|
+| 1.0.8 | Multi-factor authentication (MFA) replaces two-factor: several authenticator apps, passkeys and security keys, recovery codes, and an option to require 2 different extra methods. Existing 2FA setups are converted automatically. yEd diagrams of the app added in `docs/diagrams/`. |
 | 1.0.7 | Changelog shown in Home Assistant when updating. |
 | 1.0.6 | Receipt scanning reads each line separately on shop receipts, tax invoices and dockets (quantity, unit price, item codes, quantity lines, discounts, multi-page); every line can be edited before it is added. Stock items and lots can be edited. Keyword search in Use stock and on the Stock tab. A project can be charged a different total for stock used (e.g. a whole pack) while the stock left keeps its unit cost; stock entries on a project can be edited. |
 | 1.0.5 | User guide and administrator guide, in the repository and in the app (More → Help). |
@@ -224,6 +225,7 @@ Status codes you may see:
 ## 11. Security notes
 
 - **End-to-end encryption.** Data is encrypted with AES-256-GCM in the browser. The key is protected by the user's password (PBKDF2-SHA-256, 600,000 rounds) and by a recovery key.
+- **Multi-factor authentication (MFA)** is set up by each user in the app: authenticator apps (TOTP, RFC 6238), passkeys and security keys (WebAuthn; the app saves the public key and checks each signature, the site and the signature counter), and single-use recovery codes stored as hashes. Users can require 1 or 2 extra methods. MFA protects signing in on each device; the data itself stays protected by the password-based encryption. Passkeys are tied to the address (domain) they were added at, which is another reason to keep one stable https address.
 - **Server sign-in** uses a separate token derived from the password. The server keeps only a hash of that token, so a stolen server file cannot be used to guess passwords quickly.
 - Requests without a valid token are refused. File writes are atomic, and each user's file is locked during writes.
 - The API allows cross-origin requests on purpose: it uses no cookies, only an explicit token header, and devices may sync with a server at another address.
@@ -238,6 +240,7 @@ Status codes you may see:
 | Symptom | Cause and fix |
 |---|---|
 | "Encryption needs a secure connection" | The app was opened over http. Use the https address (section 5). |
+| A user lost their MFA device | They sign in with their password and a recovery code, then remove the lost method in More. Without codes: with sync on, they can use **Forgot password?** with their recovery key (turns MFA off), or erase the device and sign up again with their sync username and password. An administrator cannot turn off a user's MFA, because it is stored inside their encrypted data. |
 | Users can't reach the server when signing up | Check the add-on is running (`/api/ping`), the URL is correct and starts with `https://`, and the tunnel/proxy is up. |
 | "This username already exists on that server with a different password" | The username was already used on this server. Use the account's password, or choose another username. |
 | Sync status "The server did not accept your sign-in" | The password was changed on another device. The user enters the current password when asked. |
@@ -293,6 +296,7 @@ If you have an Android wrapper app (`build-ledger.apk`):
 | `build_ledger/www/server.py` | Web and sync server |
 | `build_ledger/www/index.html` | The app |
 | `build_ledger/www/docs/` | This guide and the user guide (also shown in the app under More → Help) |
+| `docs/diagrams/` | yEd (.graphml) diagrams with PNG previews: architecture, MFA sign-in, encryption, data flow, tabs, how tabs connect |
 
 ### Running outside Home Assistant (testing)
 

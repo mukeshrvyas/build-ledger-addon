@@ -2,6 +2,22 @@
 
 All notable changes to the Build Ledger add-on. The newest version is at the top. Home Assistant shows this file when an update is available.
 
+## 1.0.8 - 2026-12-04
+
+### Added
+- **Multi-factor authentication (MFA)** replaces two-factor authentication. Sign-in can need your password plus:
+  - one or more **authenticator apps** (e.g. one per phone or tablet),
+  - **passkeys and security keys** (fingerprint, face, PIN or YubiKey), with each signature checked against the key saved when it was added,
+  - single-use **recovery codes**.
+- Choose **Password + 1 extra method** or **Password + 2 different extra methods**.
+- Removing a method, going back to 1 method, or making new recovery codes first asks you to confirm with a current method.
+- **Diagrams** (yEd .graphml with PNG previews) in `docs/diagrams/`: architecture, MFA sign-in, end-to-end encryption, data flow and sync, what each tab does, how the tabs connect.
+
+### Changed
+- Existing two-factor setups are converted automatically: the same authenticator app and recovery codes keep working.
+- More → Security shows the MFA status. The new Multi-factor authentication card lists your methods with when each was added and last used.
+- Forgot password (recovery key) turns MFA off, as it did for two-factor.
+
 ## 1.0.7 - 2026-12-03
 
 ### Added
